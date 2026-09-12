@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>hss_kacinma</name>
+  <version>0.0.0</version>
+  <description>
+    Hava Savunma Sistemi (HSS) tehdit/yasak bolge kacinma katmani. Ucak
+    gorevine (waypoint / lider-takipci) devam ederken aktif HSS bolgelerinden
+    kacinmasini saglar. takip_ws / ucak_takip_ws'i degistirmez, onlarin
+    yaninda ayri bir dugum olarak calisir.
+  </description>
+  <maintainer email="yusufcansahin359@gmail.com">yusuf</maintainer>
+  <license>MIT</license>
+
+  <depend>rclpy</depend>
+  <depend>std_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>mavros_msgs</depend>
+
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

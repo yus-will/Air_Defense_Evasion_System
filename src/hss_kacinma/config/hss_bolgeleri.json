@@ -1,0 +1,21 @@
+{
+  "_aciklama": "HSS (Hava Savunma Sistemi) bolge tanimlari. Yarisma gunu merkez/yaricap gercek sahaya gore guncellenir. 'aktif' alani yarisma sirasinda ANLIK degisebilir -- bu dosya sadece baslangic durumunu verir; calisma zamaninda gelen aktivasyon bilgisi (kaynagi henuz kararlastirilmadi) bunun uzerine yazar. guvenlik_payi_m: ham yaricapa EK pay (GPS hatasi, donus yaricapi, tepki gecikmesi icin) -- yarismanin verdigi yaricapi degistirmeden ayri tutulur.",
+  "bolgeler": [
+    {
+      "isim": "hss_1",
+      "merkez_lat": 0.0,
+      "merkez_lon": 0.0,
+      "yaricap_m": 100.0,
+      "guvenlik_payi_m": 20.0,
+      "aktif": false
+    },
+    {
+      "isim": "hss_2",
+      "merkez_lat": 0.0,
+      "merkez_lon": 0.0,
+      "yaricap_m": 100.0,
+      "guvenlik_payi_m": 20.0,
+      "aktif": false
+    }
+  ]
+}
