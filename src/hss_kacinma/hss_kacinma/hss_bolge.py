@@ -32,6 +32,16 @@ def _yerel_metre(lat, lon, lat0, lon0):
     return e, n
 
 
+def _lat_lon_uret(e, n, lat0, lon0):
+    """_yerel_metre'nin TERSI: (lat0,lon0) merkezli yerel duzlemdeki (e,n)
+    metre noktasini geri (lat,lon) dereceye cevirir. hss_theta_star'in ürettigi
+    rota noktalarini (yerel metre) tekrar NavSatFix olarak yayinlamak icin
+    gerekli -- kacinma dugumunde kullanilir."""
+    lat = lat0 + math.degrees(n / EARTH_RADIUS_M)
+    lon = lon0 + math.degrees(e / (EARTH_RADIUS_M * math.cos(math.radians(lat0))))
+    return lat, lon
+
+
 @dataclass
 class HssBolgesi:
     """Dairesel bir HSS tehdit/yasak bolgesi.

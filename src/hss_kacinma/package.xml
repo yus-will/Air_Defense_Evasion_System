@@ -20,6 +20,10 @@
 
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <!-- hss_bolge_duzenleyici.py icin: paketin config/hss_bolgeleri.json
+       yolunu bulmak amaciyla kullanilir. Tkinter Python standart
+       kutuphanesinde geldigi icin ayrica belirtilmiyor. -->
+  <exec_depend>ament_index_python</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

@@ -29,6 +29,8 @@ setup(
             'hss_kacinma_node = hss_kacinma.hss_kacinma_node:main',
             # UI/GCS gelistiricisi icin durum koprusu.
             'hss_ui_koprusu = hss_kacinma.hss_ui_koprusu:main',
+            # HSS bolgelerini elle JSON duzenlemeden yonetmek icin sade arayuz.
+            'hss_bolge_duzenleyici = hss_kacinma.hss_bolge_duzenleyici:main',
         ],
     },
 )
