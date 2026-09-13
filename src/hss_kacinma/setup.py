@@ -31,6 +31,8 @@ setup(
             'hss_ui_koprusu = hss_kacinma.hss_ui_koprusu:main',
             # HSS bolgelerini elle JSON duzenlemeden yonetmek icin sade arayuz.
             'hss_bolge_duzenleyici = hss_kacinma.hss_bolge_duzenleyici:main',
+            # Gercek harita uzerinde tiklayarak bolge ekleme + canli ucak konumu.
+            'hss_harita = hss_kacinma.hss_harita_sunucusu:main',
         ],
     },
 )
