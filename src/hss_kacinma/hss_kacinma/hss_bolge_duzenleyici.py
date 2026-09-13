@@ -15,10 +15,11 @@ aktif/pasif yapmak -- tek tusla yapiliyor.
 NASIL CALISIR
 -------------
 hss_kacinma_node.py'nin okudugu AYNI hss_bolgeleri.json dosyasini
-duzenler. Dugum dosyayi sadece BASLANGICTA okudugu icin (bkz. o dugumun
-kodu), buradan kaydedilen bir degisikligin etkili olmasi icin dugumun
-YENIDEN BASLATILMASI gerekir -- bu bilerek boyle (canli/otomatik yeniden
-yukleme ayri bir ozellik, simdilik kapsam disi, bkz. README).
+duzenler. Dugum bu dosyayi CALISIRKEN periyodik olarak yeniden okudugu
+icin (bkz. o dugumdeki `_bolge_yenileme_tick`), buradan kaydedilen bir
+degisiklik saniyeler icinde kendiliginden etkili olur -- dugumu yeniden
+baslatmaya gerek yoktur. Yazim atomik (bkz. hss_bolge.bolge_dosyasi_yaz),
+yani dugum asla yarim bir dosya okumaz.
 
 Kullanim:
     ros2 run hss_kacinma hss_bolge_duzenleyici
@@ -30,6 +31,8 @@ import json
 import os
 import tkinter as tk
 from tkinter import messagebox, ttk
+
+from hss_kacinma.hss_bolge import bolge_dosyasi_yaz
 
 
 def _varsayilan_dosya_yolu():
@@ -139,19 +142,18 @@ class HssBolgeDuzenleyici(tk.Tk):
         if not self.dosya_yolu:
             messagebox.showerror('Dosya yolu yok', 'Kaydedilecek dosya yolu bilinmiyor.')
             return
-        os.makedirs(os.path.dirname(self.dosya_yolu), exist_ok=True)
         try:
-            with open(self.dosya_yolu, 'w') as f:
-                json.dump(self.veri, f, indent=2, ensure_ascii=False)
-                f.write('\n')
+            # Atomik yazim: hss_kacinma_node dosyayi calisirken yeniden
+            # okuyor, yarim bir dosya ona "hic bolge yok" gibi gorunur.
+            bolge_dosyasi_yaz(self.dosya_yolu, self.veri)
         except OSError as e:
             messagebox.showerror('Kaydetme hatasi', f'{self.dosya_yolu} yazilamadi:\n{e}')
             return
         self.kirli = False
         self._durum(
             f'Kaydedildi: {self.dosya_yolu}  |  '
-            f'NOT: calisan bir hss_kacinma_node varsa degisikligin etkili olmasi '
-            f'icin YENIDEN BASLATILMASI gerekir.')
+            f'Calisan bir hss_kacinma_node varsa degisikligi kendiliginden '
+            f'yeniden yukler (yeniden baslatma gerekmez).')
 
     # ---------- liste <-> form ----------
 

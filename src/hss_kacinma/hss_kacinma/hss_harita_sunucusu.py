@@ -50,6 +50,8 @@ from mavros_msgs.msg import VfrHud
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import String
 
+from hss_kacinma.hss_bolge import bolge_dosyasi_yaz
+
 VARSAYILAN_UCAKLAR = [
     'uav1:uav1/mavros/global_position/global',
     'uav2:uav2/mavros/global_position/global',
@@ -173,11 +175,12 @@ class HaritaNode(Node):
             raise RuntimeError('bolgeler_dosyasi parametresi tanimli degil')
         with self._kilit:
             self._veri['bolgeler'] = bolgeler
-            os.makedirs(os.path.dirname(self.dosya_yolu) or '.', exist_ok=True)
-            with open(self.dosya_yolu, 'w') as f:
-                json.dump(self._veri, f, indent=2, ensure_ascii=False)
-                f.write('\n')
-        self.get_logger().info(f'{len(bolgeler)} bolge kaydedildi -> {self.dosya_yolu}')
+            # Atomik yazim SART: hss_kacinma_node bu dosyayi calisirken
+            # yeniden okuyor, yarim bir dosya ona "bolge yok" gibi gorunur.
+            bolge_dosyasi_yaz(self.dosya_yolu, self._veri)
+        self.get_logger().info(
+            f'{len(bolgeler)} bolge kaydedildi -> {self.dosya_yolu} '
+            f'(calisan hss_kacinma_node bunu kendiliginden yeniden yukler)')
 
 
 def _handler_sinifi_uret(node):
