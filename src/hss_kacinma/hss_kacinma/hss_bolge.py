@@ -17,10 +17,47 @@ takip_ws/uav_takip_node.py ile AYNI basit equirectangular yaklasim
 kullanilir (kucuk alanlarda, kutuplardan uzakta yeterince dogru).
 """
 
-from dataclasses import dataclass, field
+import json
 import math
+import os
+from dataclasses import dataclass, field
 
 EARTH_RADIUS_M = 6371000.0
+
+
+def bolge_dosyasi_yaz(yol, veri):
+    """hss_bolgeleri.json'i ATOMIK yazar (once .tmp, sonra os.replace).
+
+    NEDEN ATOMIK: hss_kacinma_node artik bu dosyayi CALISIRKEN periyodik
+    olarak yeniden okuyor. Duz `open(yol, 'w')` dosyayi ONCE sifirlayip
+    sonra doldurur; o iki islem arasinda okuyan bir surec BOS ya da YARIM
+    bir JSON gorur. Kacinma dugumu icin bunun anlami "hic bolge yok"tur --
+    yani ucak, kaydet tusuna basildigi anda bir kac yuz milisaniye boyunca
+    tehdit bolgelerini gormezden gelebilir. Kabul edilemez.
+
+    os.replace() POSIX'te AYNI dosya sistemi icinde atomiktir: okuyucu ya
+    tamamen eski ya da tamamen yeni dosyayi gorur, arada bir hal yoktur.
+    Bu yuzden gecici dosya kasten hedefle AYNI dizinde olusturuluyor.
+
+    flush + fsync: replace'ten once verinin gercekten diske inmesi icin;
+    aksi halde ani bir guc kesintisinde isim yeni, icerik bos kalabilir."""
+    dizin = os.path.dirname(yol) or '.'
+    os.makedirs(dizin, exist_ok=True)
+    gecici = os.path.join(dizin, f'.{os.path.basename(yol)}.tmp')
+    try:
+        with open(gecici, 'w') as f:
+            json.dump(veri, f, indent=2, ensure_ascii=False)
+            f.write('\n')
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(gecici, yol)
+    except BaseException:
+        # Yarim kalan gecici dosyayi birakma; asil hatayi da yutma.
+        try:
+            os.unlink(gecici)
+        except OSError:
+            pass
+        raise
 
 
 def _yerel_metre(lat, lon, lat0, lon0):
@@ -111,7 +148,11 @@ class HssDurumu:
     ihlal_edilen: list = field(default_factory=list)   # icindeyiz
     risk_altinda: list = field(default_factory=list)    # rota kesisiyor ama henuz icinde degiliz
     en_yakin_mesafe_m: float = float('inf')
+    # Yarisma alani siniri tanimliysa VE ucak onun disindaysa True. HSS
+    # bolgelerinden BAGIMSIZ bir alan -- "guvensiz" olmanin ikinci turu
+    # (bkz. hss_theta_star._nokta_guvensiz_mi ile ayni ayrim).
+    alan_disinda: bool = False
 
     @property
     def guvenli_mi(self):
-        return not self.ihlal_edilen and not self.risk_altinda
+        return not self.ihlal_edilen and not self.risk_altinda and not self.alan_disinda
