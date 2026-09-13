@@ -26,20 +26,30 @@ VERİ AKIŞI
 -----------
     ucak navsat/vfr_hud topic'leri  ─┐
     hss_kacinma/durum               ─┼─> (kilitli, thread-safe durum) ─> GET /api/telemetri
-    hss_kacinma/onerilen_hedef      ─┘
+    hss_kacinma/onerilen_hedef      ─┤
+    uav_takip/predicted_waypoint    ─┘
 
     hss_bolgeleri.json   <───────────── GET/POST /api/bolgeler (tarayıcıdan)
     yarisma_alani.json   <───────────── GET/POST /api/alan (tarayıcıdan)
 
-YARIŞMA ALANI (görsel katman, kaçınma mantığına GİRMİYOR)
+YARIŞMA ALANI (gerçek bir Theta* kısıtı -- bkz. hss_theta_star.py)
 ------------------------------------------------------------
 HSS bölgelerinden AYRI bir kavram: dairesel değil, haritadan tıklayarak
-çizilen bir POLİGON (köşe noktaları). Şu an SADECE görselleştirme
-amaçlı -- hss_kacinma_node bunu OKUMUYOR, "alan dışına çıkma" bir
-kısıt olarak aramaya dahil DEĞİL (bu, CLAUDE.md #38 kapsamında ayrı bir
-mimari karar: kaçınma algoritmasına yeni bir kısıt eklemek). Buradaki
-amaç sadece sahneyi kurarken/anlatırken pist + HSS bölgelerini birlikte
-görebilmek.
+çizilen bir POLİGON (köşe noktaları). `hss_kacinma_node` bunu okuyup
+alanın DIŞINI, HSS bölgeleriyle AYNI Theta* aramasında "engel" sayıyor
+(sinir_koseleri) -- burada sadece ÇİZİM/kaydetme arayüzü var, kısıt
+mantığının kendisi bu dosyada DEĞİL.
+
+GUIDED HEDEFİ (ham, HSS'den habersiz -- uav_takip_node'un debug_pub'u)
+------------------------------------------------------------------------
+`uav_takip/predicted_waypoint`, uav_takip_node'un HSS düzeltmesinden
+ÖNCE hesapladığı "yuva" (trail-slot) noktasıdır -- yani HSS aktif
+olsun olmasın HER ZAMAN yayınlanır. Bunu haritada "önerilen hedef"
+(HSS'in düzelttiği nokta, yeşil) ile YAN YANA göstermek, ikisi
+arasındaki farkı -- yani HSS'in ne kadar düzeltme yaptığını -- görünür
+kılar. Daha önce Downloads/TAKIP_SISTEMI_PAKET'teki bağımsız bir
+matplotlib aracı (`takip_gorsellestir.py`) bunu ayrı bir pencerede
+gösteriyordu; aynı topic, aynı fikir, burada haritanın parçası.
 
 Kullanım:
     ros2 run hss_kacinma hss_harita --ros-args \\
@@ -91,6 +101,11 @@ class HaritaNode(Node):
         self.declare_parameter('ucaklar', VARSAYILAN_UCAKLAR)
         self.declare_parameter('durum_topic', 'hss_kacinma/durum')
         self.declare_parameter('onerilen_hedef_topic', 'hss_kacinma/onerilen_hedef')
+        # uav_takip_node'un debug_pub'u -- HSS DÜZELTMESİNDEN ÖNCEKİ ham
+        # "yuva" (trail-slot) hedefi. HSS aktif olsun olmasın HER ZAMAN
+        # yayınlanır (bkz. modül docstring'i). "önerilen hedef" ile yan
+        # yana göstermek HSS'in ne kadar düzelttiğini görünür kılar.
+        self.declare_parameter('guided_hedef_topic', 'uav_takip/predicted_waypoint')
         self.declare_parameter('port', 8765)
 
         self.dosya_yolu = self.get_parameter('bolgeler_dosyasi').value
@@ -98,12 +113,14 @@ class HaritaNode(Node):
         ucaklar_ham = list(self.get_parameter('ucaklar').value)
         durum_topic = self.get_parameter('durum_topic').value
         onerilen_hedef_topic = self.get_parameter('onerilen_hedef_topic').value
+        guided_hedef_topic = self.get_parameter('guided_hedef_topic').value
         self.port = int(self.get_parameter('port').value)
 
         self._kilit = threading.Lock()
         self._ucaklar = {}
         self._durum = None
         self._onerilen = None
+        self._guided_hedef = None
         self._veri = self._dosyadan_yukle()
         self._alan = self._alan_dosyadan_yukle()
 
@@ -122,6 +139,8 @@ class HaritaNode(Node):
         self.create_subscription(String, durum_topic, self._durum_cb, 10)
         self.create_subscription(
             NavSatFix, onerilen_hedef_topic, self._onerilen_cb, qos_profile_sensor_data)
+        self.create_subscription(
+            NavSatFix, guided_hedef_topic, self._guided_hedef_cb, qos_profile_sensor_data)
 
         self.get_logger().info(
             f"Baslatildi. Ucaklar: {list(self._ucaklar.keys())} | "
@@ -155,6 +174,10 @@ class HaritaNode(Node):
         with self._kilit:
             self._onerilen = {'lat': msg.latitude, 'lon': msg.longitude}
 
+    def _guided_hedef_cb(self, msg):
+        with self._kilit:
+            self._guided_hedef = {'lat': msg.latitude, 'lon': msg.longitude}
+
     # ---------- dosya G/Ç ----------
 
     def _dosyadan_yukle(self):
@@ -185,6 +208,7 @@ class HaritaNode(Node):
                 'ucaklar': ucaklar,
                 'durum': self._durum,
                 'onerilen': self._onerilen,
+                'guided_hedef': self._guided_hedef,
                 'varsayilan_merkez': {'lat': VARSAYILAN_MERKEZ_LAT, 'lon': VARSAYILAN_MERKEZ_LON},
             }
 
@@ -316,7 +340,8 @@ HTML_SAYFA = r"""<!doctype html>
     <div class="lejant">
       <span><i class="nokta" style="background:#1c5fc9"></i>uçaklar (mavi/turuncu/...)</span>
       <span><i class="nokta" style="background:#c73a2f"></i>HSS bölgesi</span>
-      <span><i class="nokta" style="background:#0f8a5f"></i>önerilen hedef</span>
+      <span><i class="nokta" style="background:#0f8a5f"></i>önerilen hedef (HSS düzeltmeli)</span>
+      <span><i style="color:#c73a2f;font-weight:800;font-size:13px">&times;</i>GUIDED hedefi (ham)</span>
       <span><i style="width:14px;height:0;border-top:2px dashed #7a4fc9;display:inline-block"></i>yarışma alanı</span>
     </div>
     <div id="hint">Boş bir noktaya tıkla → yeni HSS ekle. Mevcut bir daireye tıkla → sil / aktif-pasif yap.</div>
@@ -330,8 +355,9 @@ HTML_SAYFA = r"""<!doctype html>
 
     <div class="alt-baslik">Yarışma alanı sınırı</div>
     <div id="alan-hint" style="font-size:11.5px;color:var(--text-dim);line-height:1.5">
-      Sadece görsel katman -- kaçınma hesabına girmez. "Çizmeye başla"ya
-      bas, haritada sınır köşelerine sırayla tıkla, "Bitir" ile kapat.
+      HSS bölgeleriyle AYNI kaçınma hesabına girer (alanın dışı = engel).
+      "Çizmeye başla"ya bas, haritada sınır köşelerine sırayla tıkla,
+      "Bitir" ile kapat.
     </div>
     <div class="satir" style="gap:5px">
       <button id="btn-alan-cizmeye-basla" style="flex:1">Çizmeye Başla</button>
@@ -360,6 +386,7 @@ HTML_SAYFA = r"""<!doctype html>
   var katmanlar = {};      // isim -> {efektif: L.circle, taban: L.circle}
   var ucakIsaretleri = {}; // isim -> L.marker
   var onerilenIsaret = null;
+  var guidedHedefIsaret = null;  // ham GUIDED hedefi (HSS'den ONCE, debug_pub) -- takip_gorsellestir.py'nin haritadaki karsiligi
   var kirli = false;
   var ilkMerkezlemeYapildi = false;
   var sayacIsim = 1;
@@ -409,8 +436,8 @@ HTML_SAYFA = r"""<!doctype html>
     document.getElementById('btn-alan-cizmeye-basla').disabled = false;
     document.getElementById('btn-alan-bitir').disabled = true;
     document.getElementById('alan-hint').textContent =
-      'Sadece görsel katman -- kaçınma hesabına girmez. "Çizmeye başla"ya '
-      + 'bas, haritada sınır köşelerine sırayla tıkla, "Bitir" ile kapat.';
+      'HSS bölgeleriyle AYNI kaçınma hesabına girer (alanın dışı = engel). '
+      + '"Çizmeye başla"ya bas, haritada sınır köşelerine sırayla tıkla, "Bitir" ile kapat.';
     if (alanCizimKoseleri.length < 3) {
       // 3'ten az köşeyle kapatılabilir bir alan yok -- taslağı sessizce at.
       if (alanCizimKoseleri.length > 0) alert('En az 3 köşe gerekiyor, çizim iptal edildi.');
@@ -643,9 +670,27 @@ HTML_SAYFA = r"""<!doctype html>
         if (!onerilenIsaret) {
           onerilenIsaret = L.circleMarker([d.onerilen.lat, d.onerilen.lon], {
             radius: 6, color: '#0f8a5f', fillColor: '#0f8a5f', fillOpacity: 0.8
-          }).bindTooltip('önerilen hedef').addTo(map);
+          }).bindTooltip('önerilen hedef (HSS düzeltmeli)').addTo(map);
         } else {
           onerilenIsaret.setLatLng([d.onerilen.lat, d.onerilen.lon]);
+        }
+      }
+
+      // Ham GUIDED hedefi (HSS düzeltmesinden ÖNCE, uav_takip_node'un
+      // debug_pub'u) -- önerilen hedefin YANINDA gösterip HSS'in ne kadar
+      // düzelttiğini görünür kılıyor. HSS aktif olmasa bile yayınlanır.
+      if (d.guided_hedef) {
+        if (!guidedHedefIsaret) {
+          guidedHedefIsaret = L.marker([d.guided_hedef.lat, d.guided_hedef.lon], {
+            icon: L.divIcon({
+              className: '', html:
+                '<div style="font-size:20px;font-weight:800;line-height:16px;color:#c73a2f;' +
+                'filter:drop-shadow(0 0 1px #fff)">&times;</div>',
+              iconSize: [20, 16], iconAnchor: [10, 8]
+            })
+          }).bindTooltip('GUIDED hedefi (ham, HSS öncesi)').addTo(map);
+        } else {
+          guidedHedefIsaret.setLatLng([d.guided_hedef.lat, d.guided_hedef.lon]);
         }
       }
 
