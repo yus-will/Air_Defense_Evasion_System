@@ -6,7 +6,13 @@ calisir -- CLAUDE.md #27 (test hiyerarsisi: en ucuz/hizli test once).
 
 import math
 
-from hss_kacinma.hss_theta_star import theta_star_rota, yol_uzunlugu_m, yolda_nokta
+from hss_kacinma.hss_theta_star import (
+    _erisilebilir_hedefe_projekte_et,
+    guvenli_ileri_nokta,
+    theta_star_rota,
+    yol_uzunlugu_m,
+    yolda_nokta,
+)
 
 
 def _mesafe(a, b):
@@ -76,11 +82,31 @@ def test_histerezis_onceki_sola_yakin_kalir():
     assert min(e for (e, n) in sonuc.yol_m) < -10.0
 
 
-def test_baslangic_engelin_icindeyse_rota_bulunamaz():
+def test_baslangic_engelin_icindeyse_cikisa_yonlendirir():
+    """Ucagin SU ANKI konumu bir HSS bolgesinin icindeyse (takip gecikmesi,
+    gec aktivasyon, ya da onceki bir kacinma hatasi) artik PES EDILMIYOR --
+    gorev hedefi birakilip bolgeden CIKISA rota cikariliyor (kacis_modu)."""
     baslangic, hedef = (0.0, 0.0), (0.0, 200.0)
     engel = (0.0, 0.0, 50.0)  # baslangicin tam ustunde, genis yaricap
     sonuc = theta_star_rota(baslangic, hedef, engeller=[engel], hucre_m=10.0)
-    assert sonuc.yol_m is None
+
+    assert sonuc.yol_m is not None
+    assert sonuc.kacis_modu is True
+    cikis = sonuc.yol_m[-1]
+    assert math.hypot(*cikis) > engel[2], 'cikis noktasi hala bolgenin icinde!'
+
+
+def test_projeksiyon_ic_ice_engellerde_sonlu_adimda_biter():
+    """`_erisilebilir_hedefe_projekte_et` sinirli (azami_deneme) sayida
+    adimla calisir -- ic ice/ust uste binen COK sayida engelde bile
+    SONSUZ DONGUYE girmemeli, sonlu bir nokta dondurmeli (fiziksel olarak
+    guvenli olsun ya da olmasin -- cagiran taraf zaten sonucu tekrar
+    bloklu() ile kontrol ediyor, bkz. theta_star_rota)."""
+    # Ic ice, kaydirilmis 6 genis engel -- gercekci "tamamen kusatilmis"a
+    # en yakin senaryo.
+    engeller = [(i * 40.0, 0.0, 150.0) for i in range(6)]
+    nokta = _erisilebilir_hedefe_projekte_et((0.0, 0.0), engeller, azami_deneme=8)
+    assert math.isfinite(nokta[0]) and math.isfinite(nokta[1])
 
 
 def test_baslangic_hedef_ayni_hucredeyse_ikisini_de_korur():
@@ -95,3 +121,166 @@ def test_yolda_nokta_dogru_uzerinde_dogru_hesaplar():
     # Yol uzunlugunu asan mesafe -- yolun sonuna kenetlenir.
     assert yolda_nokta(yol, 15.0) == (10.0, 0.0)
     assert yolda_nokta(yol, 0.0) == (0.0, 0.0)
+
+
+# ---------- hedef bir HSS bolgesinin icindeyse (canli SITL'de bulunan hata) ----------
+#
+# Takip modunda hedef ("yuva" noktasi) HSS'den HABERSIZ hesaplaniyor ve
+# bolgenin tam uzerine dusebiliyor. Eskiden bu durumda theta_star_rota
+# None donuyordu -- consumer (uav_takip_node) bayatlama sonrasi HAM hedefe
+# geri donup TAM DA kacinilmasi gereken noktaya ucuyordu (canli SITL
+# testinde GERCEKTEN gozlemlendi, bkz. git log). Asagidaki testler bunun
+# yerine hedefin en yakin guvenli sinira projekte edildigini kanitlıyor.
+
+def test_hedef_engelin_icindeyse_yine_de_rota_bulunur():
+    baslangic, hedef = (0.0, 0.0), (100.0, 0.0)
+    engel = (100.0, 0.0, 40.0)  # hedefin TAM UZERINDE bir HSS bolgesi
+    sonuc = theta_star_rota(baslangic, hedef, engeller=[engel], hucre_m=10.0)
+
+    assert sonuc.yol_m is not None, (
+        'hedef engelin icinde diye PES EDILMEMELI -- en yakin guvenli '
+        'sinira projekte edilip oraya rota cikarilmali')
+
+    # Rotanın SON noktasi artik orijinal (ulasilamaz) hedef degil, engelin
+    # SINIRININ HEMEN DISINDA bir nokta olmali (icinde degil, cok da uzakta
+    # degil -- "mumkun oldugunca yakin guvenli nokta" ilkesi).
+    son = sonuc.yol_m[-1]
+    mesafe_merkeze = math.hypot(son[0] - engel[0], son[1] - engel[1])
+    assert mesafe_merkeze > engel[2], 'rota hala engelin icinde bitiyor!'
+    # Marj hucre_m ile olcekleniyor (izgara kuantalamasini asmak icin, bkz.
+    # theta_star_rota) -- bu testte hucre_m=10, yani ilk deneme pay_m=10
+    # kullanir. Ustune biraz daha tolerans birakip "makul yakinlik"
+    # kontrolu yapiyoruz, birebir sayi degil.
+    assert mesafe_merkeze < engel[2] + 15.0, (
+        'rota gereksiz yere engelden cok uzakta bitiyor (asil hedefe '
+        'olabildigince yakin durulmali)')
+
+
+def test_hedef_projeksiyonu_asil_hedefin_yonunu_korur():
+    """Projeksiyon RASTGELE bir yone degil, ucagin ASIL gitmek istedigi
+    yone (engel merkezinden hedefe dogru) yapilmali -- boylece ucak
+    hedefine mumkun oldugunca yakin, en MANTIKLI noktada bekler."""
+    engel = (0.0, 0.0, 50.0)
+    hedef = (30.0, 0.0)  # engelin icinde, +e yonunde
+    projekte = _erisilebilir_hedefe_projekte_et(hedef, engeller=[engel])
+    assert projekte[0] > 50.0  # +e yonunde, sinirin disina cikmis
+    assert abs(projekte[1]) < 1e-6  # sadece e ekseninde kalmali (n sapmamali)
+
+
+def test_hedef_tam_merkezdeyse_tutarli_bir_yon_secer():
+    """Hedef TAM engelin merkezindeyse yon matematiksel olarak belirsizdir
+    -- ama HER TURDA AYNI (sabit) yonu secmeli, yoksa turdan tura
+    titreme/kararsizlik olusur."""
+    engel = (10.0, 20.0, 30.0)
+    p1 = _erisilebilir_hedefe_projekte_et((10.0, 20.0), engeller=[engel])
+    p2 = _erisilebilir_hedefe_projekte_et((10.0, 20.0), engeller=[engel])
+    assert p1 == p2
+
+
+def test_hedef_zaten_disaridaysa_projeksiyon_dokunmaz():
+    engel = (0.0, 0.0, 50.0)
+    hedef = (200.0, 0.0)
+    assert _erisilebilir_hedefe_projekte_et(hedef, engeller=[engel]) == hedef
+
+
+def test_canli_sitl_senaryosu_regresyon():
+    """Canli SITL testinde GERCEKTEN gozlemlenen sayilarla (kucultulmus)
+    regresyon testi: hedef, aktif bir HSS bolgesinin ~46 m icinde (bolgenin
+    etkin yaricapi 55 m). Eskiden: yol_m=None -> onerilen hedef
+    yayinlanmiyor -> uav_takip_node bayatlama sonrasi HAM hedefe donup
+    bolgeye giriyordu. Simdi: rota bulunmali VE onerilen SON nokta
+    bolgenin DISINDA olmali."""
+    baslangic = (-59.5, 26.9)   # own, bolge merkezine gore yerel metre
+    hedef = (-45.9, 3.9)         # ham hedef -- bolgenin 46m icinde
+    engel = (0.0, 0.0, 55.0)     # HSS bolgesi (yaricap 40 + pay 15)
+
+    assert math.hypot(*hedef) < engel[2], 'test kurulumu hatali: hedef zaten disarida'
+
+    sonuc = theta_star_rota(baslangic, hedef, engeller=[engel], hucre_m=15.0, pay_hucre=3)
+    assert sonuc.yol_m is not None
+    son = sonuc.yol_m[-1]
+    assert math.hypot(*son) > engel[2], (
+        'onerilen SON nokta hala bolgenin icinde -- ucak bolgeye girmeye devam eder')
+
+
+# ---------- guvenli_ileri_nokta: "kose arkasina gecme" hatasinin duzeltmesi ----------
+#
+# Canli SITL testinde bulunan IKINCI hata: `yolda_nokta` sadece rota
+# UZUNLUGUNE gore nokta seciyordu. Rota bir engelin etrafindan donuyorsa,
+# yeterince ileri gidildiginde donusun OTESINE (engelin ARKASINA) duson bir
+# nokta secilebiliyordu -- o nokta tek basina guvenli olsa da, ucagin SU
+# ANKI konumundan oraya DUZ CIZGIYLE gitmesi (ArduPilot GUIDED modun
+# yaptigi tam olarak budur) engelin ORTASINDAN geciyordu.
+
+def test_guvenli_ileri_nokta_koseyi_asmaz():
+    # L-seklinde bir rota: baslangictan (50,0)'a, oradan (50,50)'ye.
+    # Engel tam (25,25)'te -- baslangictan (50,50)'ye DOGRUDAN cizilen
+    # cizgi engelin icinden gecer, ama (50,0) uzerinden giden KOSELI
+    # rota gecmez.
+    yol = [(0.0, 0.0), (50.0, 0.0), (50.0, 50.0)]
+    engel = (25.0, 25.0, 20.0)
+
+    # Once dogrula: DUZ CIZGI (0,0)->(50,50) GERCEKTEN engelden geciyor mu?
+    duz_cizgi_mesafe = _nokta_dogru_mesafesi_test_yardimci(engel, (0.0, 0.0), (50.0, 50.0))
+    assert duz_cizgi_mesafe < engel[2], 'test kurulumu hatali: duz cizgi zaten guvenli'
+
+    # azami_mesafe_m rotanin TAMAMINI (100m) kapsayacak kadar buyuk --
+    # eskiden bu, dogrudan (50,50)'yi (kosenin OTESI) dondururdu.
+    nokta = guvenli_ileri_nokta(yol, engeller=[engel], azami_mesafe_m=200.0)
+
+    # Donen nokta, BASLANGICTAN duz cizgiyle gidildiginde GUVENLI olmali.
+    mesafe = _nokta_dogru_mesafesi_test_yardimci(engel, yol[0], nokta)
+    assert mesafe > engel[2], (
+        f'guvenli_ileri_nokta koseyi asip engelin arkasina gecti: {nokta}')
+    # Ayrica GERCEKTEN ilerlemis olmali (baslangicta kalmamis) -- ilk
+    # segment (0,0)->(50,0) engelden yeterince uzak, oraya kadar
+    # ilerleyebilmeli.
+    assert nokta[0] > 30.0, 'gereksiz yere az ilerledi'
+
+
+def test_guvenli_ileri_nokta_engelsiz_yolda_yolda_nokta_ile_ayni():
+    yol = [(0.0, 0.0), (100.0, 0.0)]
+    nokta = guvenli_ileri_nokta(yol, engeller=[], azami_mesafe_m=40.0)
+    assert math.isclose(nokta[0], 40.0, abs_tol=2.0)
+    assert abs(nokta[1]) < 1e-6
+
+
+def test_guvenli_sinir_disi_baslangic_yanlislikla_kacis_tetiklemez():
+    """Canli SITL testinde bulunan UCUNCU (ve en sinsi) hata: ucagin SU
+    ANKI konumu bolgenin ACIKCA disinda (58.6m, efektif yaricap 55m)
+    olmasina ragmen, grid kuantalamasi (15m hucre) onu YANLISLIKLA
+    "engelin icinde" siniflandirip GEREKSIZ bir kacis modu / kusatilmis
+    alarmi tetikliyordu. Blokluluk artik SUREKLI geometriyle (grid
+    kuantalamasindan bagimsiz) kontrol ediliyor -- bu asla olmamali."""
+    baslangic = (0.0, 0.0)  # own konum (her zaman yerel orijin)
+    hedef = (51.80355509624868, 29.13307078079859)  # canli testte GERCEKTEN gozlemlenen ham hedef
+    engel = (53.61804038913756, 23.57332444838609, 55.0)  # ayni HSS bolgesi
+
+    baslangic_mesafe = math.hypot(baslangic[0] - engel[0], baslangic[1] - engel[1])
+    assert baslangic_mesafe > engel[2], 'test kurulumu hatali: baslangic zaten icerde'
+
+    sonuc = theta_star_rota(baslangic, hedef, engeller=[engel], hucre_m=15.0, pay_hucre=3)
+    assert sonuc.yol_m is not None, (
+        'GUVENLI bir baslangictan (bolgenin 58.6m disinda) rota bulunamamasi '
+        'grid kuantalama hatasidir -- kacis_modu YANLISLIKLA tetiklenmis olabilir')
+    assert sonuc.kacis_modu is False, (
+        'ucak zaten guvenliyken kacis moduna girdi -- gereksiz/yanlis alarm')
+
+
+def test_guvenli_ileri_nokta_azami_mesafeyi_asmaz():
+    yol = [(0.0, 0.0), (100.0, 0.0)]
+    nokta = guvenli_ileri_nokta(yol, engeller=[], azami_mesafe_m=1000.0)
+    # Yol uzunlugunu (100m) asmamali.
+    assert nokta[0] <= 100.0 + 1e-6
+
+
+def _nokta_dogru_mesafesi_test_yardimci(engel, a, b):
+    """Test yardimcisi: engel merkezinin (a)-(b) dogru parcasina mesafesi."""
+    oe, on, _ = engel
+    abx, aby = b[0] - a[0], b[1] - a[1]
+    uzunluk_kare = abx * abx + aby * aby
+    if uzunluk_kare < 1e-9:
+        return math.hypot(oe - a[0], on - a[1])
+    t = ((oe - a[0]) * abx + (on - a[1]) * aby) / uzunluk_kare
+    t = max(0.0, min(1.0, t))
+    return math.hypot(oe - (a[0] + abx * t), on - (a[1] + aby * t))

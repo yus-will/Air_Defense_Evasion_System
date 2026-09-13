@@ -17,6 +17,12 @@ iken kendi hesapladigi hedefin yerine kullanir (bayatlama korumasiyla --
 bkz. `hss_hedef_bayatlama_s`). Parametre varsayilani KAPALI: bu dugum
 calismiyorken takip davranisi hic degismez.
 
+NOT (canli SITL testinde bulunan hatalarin duzeltmesi -- ayrintili
+gerekce hss_theta_star.py'de ve uav_takip_node.py'de): bu entegrasyonun
+gercekten ise yaramasi icin uav_takip_node'da SADECE GUIDED hedefini
+degil, ayni zamanda attitude/pursuit kontrol dongusunu de HSS'e gore
+kaydirmak gerekti -- bkz. o dosyadaki 'HSS KACINMA' yorumlari.
+
 BOLGE DOSYASI CALISIRKEN DEGISEBILIR (canli yeniden yukleme)
 ------------------------------------------------------------
 Bolgeler arayuzlerden (hss_harita / hss_bolge_duzenleyici) ucus sirasinda
@@ -58,15 +64,33 @@ Cozum: aramaya "bir onceki turun rotasindan ne kadar uzak" diye kucuk bir
 maliyet cezasi eklemek -- bu GUVENLIGI hic etkilemez (blocked() kontrolu
 mutlak kalir), sadece ACIK/guvenli secenekler arasinda kararliligi artirir.
 
-TEK SETPOINT MANTIGI (onemli)
+TEK SETPOINT MANTIGI (onemli -- canli SITL testinde bulunan bir hatanin
+duzeltmesinden sonraki hali)
 ------------------------------
-Ucaga tum hesaplanan rota degil, rotanin uzerinde "1 replan turu boyunca
-kac metre yol alacaksak o kadar ileri"deki TEK nokta gonderiliyor
-(`yolda_nokta`, `seyir_hizi_mps / replan_hz`). Boylece ArduPilot'un kendi
-navigasyonu (duz cizgi/L1) o tek noktaya ucar; bir sonraki turda pozisyon
-guncellenip rota YENIDEN hesaplanir. Bu, uav_takip_node'un mevcut
-yavas-dongu (1 Hz lider verisi) + hizli-dongu (10 Hz attitude) ayrimiyla
-ayni felsefede.
+Ucaga tum hesaplanan rota degil, rotanin uzerinde TEK bir nokta
+gonderiliyor. Bu nokta IKI SEYE gore secilir, ikisi de KRITIK:
+
+  1. NE KADAR ILERI: `yayin_ufuk_s` parametresine gore (`replan_hz`'e
+     DEGIL!). Bu ikisi FARKLI seyler -- replan_hz bu dugumun rota
+     hesaplama sikligi, ama onerilen hedefi FIILEN kullanan uav_takip_node
+     FCU'ya cok daha SEYREK yeni komut gonderiyor (varsayilan
+     reposition_interval_s=3.0). Nokta sadece "1 replan turu" kadar (orn.
+     7.5m) ileriye konursa, ucak oraya ~yarim saniyede ulasip/gecip kalan
+     ~2.5 saniye boyunca ESKI yonde surukleniyor -- CANLI TESTTE TAM DA
+     bu yuzden bir HSS bolgesine giriyordu. yayin_ufuk_s bunu tuketicinin
+     gercek komut araligina gore ayarlar (bkz. `guvenli_ileri_nokta`).
+  2. NEREYE KADAR GUVENLI: `guvenli_ileri_nokta`, rota uzerinde SADECE
+     baslangictan (ucagin su anki konumundan) GORUS HATTI hala acik olan
+     en uzak noktayi doner -- rota bir donusten geciyorsa, donusun
+     OTESINE (engelin arkasina) GECMEZ. Eskiden kullanilan `yolda_nokta`
+     SADECE mesafeye bakiyordu; donusun arkasina duson bir nokta,
+     ArduPilot'un oraya DUZ CIZGIYLE gitmesi yuzunden (rotanin kendisi
+     degil, ona giden duz cizgi) engelin ortasindan gecebiliyordu.
+
+Boylece ArduPilot'un kendi navigasyonu (duz cizgi/L1) o tek noktaya
+GUVENLE ucar; bir sonraki (hizli) replan turunde pozisyon guncellenip
+rota YENIDEN hesaplanir. Bu, uav_takip_node'un mevcut yavas-dongu (1 Hz
+lider verisi) + hizli-dongu (10 Hz attitude) ayrimiyla ayni felsefede.
 
 VERI AKISI
 -----------
@@ -95,7 +119,7 @@ from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import String
 
 from hss_kacinma.hss_bolge import HssBolgesi, HssDurumu, _lat_lon_uret, _yerel_metre
-from hss_kacinma.hss_theta_star import theta_star_rota, yolda_nokta
+from hss_kacinma.hss_theta_star import guvenli_ileri_nokta, theta_star_rota
 
 
 def bolgeleri_dosyadan_yukle(yol):
@@ -169,6 +193,22 @@ class HssKacinmaNode(Node):
         # pahali olmasa da gereksiz yere daha sik calistirmanin faydasi yok.
         self.declare_parameter('replan_hz', 1.0)
         self.declare_parameter('seyir_hizi_mps', 15.0)
+        # ONERILEN NOKTAYI NE KADAR ILERI YAYINLAYALIM (saniye cinsinden).
+        #
+        # KRITIK: bu, replan_hz ile AYNI SEY DEGIL (canli SITL testinde
+        # bulunan bir hatanin duzeltmesi). replan_hz sadece BU DUGUMUN rota
+        # hesaplama sikligi -- ama onerilen hedefi FIILEN kullanan tuketici
+        # (uav_takip_node) FCU'ya yeni bir GUIDED komutu cok daha SEYREK
+        # gonderiyor (varsayilan reposition_interval_s=3.0). Eskiden nokta
+        # "seyir_hizi_mps / replan_hz" (orn. 15/2=7.5m) kadar ileriye
+        # yerlestiriliyordu -- tuketici onu her 3 saniyede bir aldigi icin,
+        # ucak o 7.5m'lik noktaya ~0.5s'de ulasip/gecip kalan ~2.5s boyunca
+        # ESKI yonde sürüklenmeye devam ediyordu (canli testte TAM DA bu
+        # yuzden bolgeye giriyordu). yayin_ufuk_s, noktayi TUKETICININ
+        # gercek komut araligina gore ileri koyar (varsayilan 3.0 s ==
+        # projenin standart reposition_interval_s'i) -- boylece nokta,
+        # bir sonraki FCU komutuna kadar hala anlamli/guncel kalir.
+        self.declare_parameter('yayin_ufuk_s', 3.0)
         self.declare_parameter('hucre_m', 15.0)
         self.declare_parameter('pay_hucre', 3)
         self.declare_parameter('histerezis_aktif', True)
@@ -192,6 +232,7 @@ class HssKacinmaNode(Node):
         self.duz_hedef_lat = float(self.get_parameter('duz_hedef_lat').value)
         self.duz_hedef_lon = float(self.get_parameter('duz_hedef_lon').value)
         self.seyir_hizi_mps = float(self.get_parameter('seyir_hizi_mps').value)
+        self.yayin_ufuk_s = float(self.get_parameter('yayin_ufuk_s').value)
         self.replan_hz = replan_hz
         self.hucre_m = float(self.get_parameter('hucre_m').value)
         self.pay_hucre = int(self.get_parameter('pay_hucre').value)
@@ -467,32 +508,75 @@ class HssKacinmaNode(Node):
             histerezis_agirligi=(self.histerezis_agirligi if self.histerezis_aktif else 0.0))
 
         if sonuc.yol_m is None:
+            # ARTIK SADECE IKI durumda buraya dusulur (bkz. theta_star_rota
+            # docstring'i): (1) UCAGIN SU ANKI KONUMU zaten bir HSS
+            # bolgesinin icinde -- ciddi bir alarm durumu, (2) hedef bir
+            # bolgenin icinde VE bolgenin sinirina projekte edildikten
+            # SONRA bile ulasilamiyor (pratikte cok nadir -- tamamen
+            # kusatilmis). "Hedef bir bolgenin icinde" tek basina ARTIK
+            # buraya DUSMUYOR -- theta_star_rota onu otomatik olarak en
+            # yakin guvenli sinira projekte edip rota cikariyor (canli
+            # SITL testinde bulunan bir hatanin duzeltmesi: eskiden bu
+            # durumda burada SESSIZ KALINIYOR, uav_takip_node bayatlama
+            # sonrasi HAM/kacinmasiz hedefe DONUYORDU -- yani TAM DA
+            # kacinmaya calistigimiz noktaya uculuyordu).
+            #
             # GUVENLIK: sessizce eski/gecersiz bir nokta yayinlamak yerine
-            # SESSIZ KALIYORUZ -- takip dugumu zaten "yeni hedef gelmezse"
-            # kendi eski hedefini/failsafe davranisini koruyor (bkz.
-            # uav_takip_node leader_timeout_s ile ayni felsefe). Eski
-            # onceki_yol'u da BOZMUYORUZ (belki bir sonraki turda, konum
-            # biraz degisince tekrar bulunabilir bir rota olur).
+            # SESSIZ KALIYORUZ -- takip dugumu artik bayatlama sonrasi SON
+            # BILINEN GUVENLI onerisinde kalir, ham hedefe donmez (bkz.
+            # uav_takip_node leader_navsat_callback). Eski onceki_yol'u da
+            # BOZMUYORUZ (belki bir sonraki turda, konum biraz degisince
+            # tekrar bulunabilir bir rota olur).
             self.get_logger().error(
-                f'HSS KACINMA: guvenli rota BULUNAMADI ({len(aktif_bolgeler)} aktif bolge). '
-                f'own=({self.own_lat:.6f},{self.own_lon:.6f}) hedef=({hedef_lat:.6f},{hedef_lon:.6f}). '
-                f'Onerilen hedef YAYINLANMIYOR.',
+                f'HSS KACINMA: guvenli rota BULUNAMADI ({len(aktif_bolgeler)} aktif bolge) -- '
+                f'ucak TAMAMEN KUSATILMIS gorunuyor (ne mevcut konumdan cikis ne de hedefe '
+                f'yaklasim mumkun). own=({self.own_lat:.6f},{self.own_lon:.6f}) '
+                f'hedef=({hedef_lat:.6f},{hedef_lon:.6f}). Onerilen hedef YAYINLANMIYOR.',
                 throttle_duration_sec=3.0)
             return
 
-        self._onceki_yol_lat_lon = [
-            _lat_lon_uret(e, n, self.own_lat, self.own_lon) for (e, n) in sonuc.yol_m
-        ]
+        if sonuc.kacis_modu:
+            # Ucak ZATEN bir HSS bolgesinin icinde -- bu normal bir kacinma
+            # degil, AKTIF BIR IHLAL. Gorev hedefi (hedef_lat/lon) bilerek
+            # YOK SAYILIYOR (bkz. theta_star_rota) -- rota sadece bolgeden
+            # cikisa gidiyor. Bunu ayri ve daha yuksek sesle (ERROR, kisa
+            # throttle) logluyoruz ki bir operator/log-analizi bunu sonraki
+            # normal kacinma turlarindan HEMEN ayirt edebilsin.
+            self.get_logger().error(
+                f'HSS IHLAL: ucak AKTIF BOLGE ICINDE -- gorev hedefi birakildi, '
+                f'CIKISA yonlendiriliyor. own=({self.own_lat:.6f},{self.own_lon:.6f})',
+                throttle_duration_sec=1.0)
+        else:
+            self._onceki_yol_lat_lon = [
+                _lat_lon_uret(e, n, self.own_lat, self.own_lon) for (e, n) in sonuc.yol_m
+            ]
 
-        seyir_mesafesi_m = self.seyir_hizi_mps / max(self.replan_hz, 0.1)
-        nokta_m = yolda_nokta(sonuc.yol_m, seyir_mesafesi_m)
+        if sonuc.kacis_modu:
+            # Kacis rotasi zaten dogrudan (2 nokta, engelin sinirinin HEMEN
+            # DISINA projekte edilmis) -- guvenli_ileri_nokta'nin "baslangictan
+            # gorus hatti acik mi" kontrolu burada YANLIS sonuc verir (baslangic
+            # zaten engelin icinde, ilk adimda otomatik "kapali" cikar, 0
+            # ilerleme donerdi). Aciliyet var: dogrudan CIKIS noktasinin
+            # KENDISINI yayinla, kademeli ilerlemeye gerek yok.
+            nokta_m = sonuc.yol_m[-1]
+        else:
+            # NE KADAR ILERI: yayin_ufuk_s'e gore (replan_hz'e DEGIL -- bkz.
+            # parametre yorumu, canli SITL testinde bulunan bir hatanin
+            # duzeltmesi). guvenli_ileri_nokta bu mesafeyi rota UZERINDE,
+            # SADECE baslangictan gorus hatti acik kaldigi surece kat eder --
+            # rota bir donusten geciyorsa, donusun otesine (engelin arkasina)
+            # GECMEZ (bkz. o fonksiyonun docstring'i).
+            replan_periyodu_s = 1.0 / max(self.replan_hz, 0.1)
+            azami_mesafe_m = self.seyir_hizi_mps * max(self.yayin_ufuk_s, replan_periyodu_s)
+            nokta_m = guvenli_ileri_nokta(sonuc.yol_m, engeller_m, azami_mesafe_m)
         nokta_lat, nokta_lon = _lat_lon_uret(nokta_m[0], nokta_m[1], self.own_lat, self.own_lon)
 
-        self.get_logger().info(
-            f'HSS kacinma: {len(aktif_bolgeler)} aktif bolge | {sonuc.incelenen_hucre} '
-            f'hucre incelendi (hucre={sonuc.hucre_m:.1f} m) -> onerilen '
-            f'({nokta_lat:.6f},{nokta_lon:.6f})',
-            throttle_duration_sec=2.0)
+        if not sonuc.kacis_modu:
+            self.get_logger().info(
+                f'HSS kacinma: {len(aktif_bolgeler)} aktif bolge | {sonuc.incelenen_hucre} '
+                f'hucre incelendi (hucre={sonuc.hucre_m:.1f} m) -> onerilen '
+                f'({nokta_lat:.6f},{nokta_lon:.6f})',
+                throttle_duration_sec=2.0)
         self._hedefi_yayinla(nokta_lat, nokta_lon)
 
     def _hedefi_yayinla(self, lat, lon):

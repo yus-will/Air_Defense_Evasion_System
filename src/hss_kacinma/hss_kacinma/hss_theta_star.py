@@ -50,6 +50,12 @@ class RotaSonucu:
     yol_m: list          # [(e, n), ...] yerel metre -- None ise rota bulunamadi
     incelenen_hucre: int
     hucre_m: float
+    # True ise: ucagin SU ANKI konumu bir HSS bolgesinin icindeydi, rota
+    # asil hedefe DEGIL, bolgeden CIKISA gidiyor (bkz. theta_star_rota).
+    # Cagiran taraf (hss_kacinma_node) bunu AYRI ve DAHA CIDDI bir seviyede
+    # loglamali -- normal kacinmadan farkli olarak burada ucak zaten
+    # ihlal halinde.
+    kacis_modu: bool = False
 
 
 def _izgara_kur(baslangic, hedef, engeller, hucre_m, pay_hucre):
@@ -81,6 +87,59 @@ def _izgara_kur(baslangic, hedef, engeller, hucre_m, pay_hucre):
     return min_e, min_n, cols, rows, hucre_m
 
 
+def _erisilebilir_hedefe_projekte_et(hedef, engeller, azami_deneme=8, pay_m=1.0):
+    """`hedef` bir ya da daha fazla AKTIF engelin icindeyse, onu ihlal
+    ettigi engel(ler)in sinirinin HEMEN DISINA projekte eder.
+
+    Sadece engel MERKEZINDEN hedefe olan yonde disari itiyoruz -- bu,
+    ucagin asil istedigi noktaya EN YAKIN ulasabilecegi yeri verir
+    (rastgele bir yon degil, gercek hedefin yonu korunur). Ic ice/ust
+    uste binen engellerde tek adim yetmeyebilir (bir engelden kacinca
+    baskasina girebiliriz) -- bu yuzden sinirli sayida (azami_deneme)
+    tekrar; her adimda EN COK BIR engeli cozuyoruz."""
+    nokta = hedef
+    for _ in range(azami_deneme):
+        ihlal_eden = None
+        for (oe, on, r) in engeller:
+            if math.hypot(nokta[0] - oe, nokta[1] - on) <= r:
+                ihlal_eden = (oe, on, r)
+                break
+        if ihlal_eden is None:
+            return nokta
+        oe, on, r = ihlal_eden
+        dx, dy = nokta[0] - oe, nokta[1] - on
+        uzaklik = math.hypot(dx, dy)
+        if uzaklik < 1e-6:
+            # Tam merkezdeyiz -- yon matematiksel olarak belirsiz. Sabit
+            # bir yon secip belirsizligi kiriyoruz (HANGI yonde cikacagimiz
+            # onemli degil, ama HER TURDA AYNI yonu secmek -- yoksa turdan
+            # tura farkli yon secilip histerezis/kararlilik bozulur).
+            dx, dy = 1.0, 0.0
+            uzaklik = 1.0
+        olcek = (r + pay_m) / uzaklik
+        nokta = (oe + dx * olcek, on + dy * olcek)
+    return nokta
+
+
+def _nokta_engelde_mi(nokta, engeller):
+    """(nokta) herhangi bir AKTIF engelin icinde mi -- IZGARADAN BAGIMSIZ,
+    tam/surekli geometriyle kontrol eder (izgaranin grid-hucre-merkezi
+    yaklasikligi DEGIL).
+
+    NEDEN GEREKLI (canli SITL testinde bulunan bir hatanin duzeltmesi):
+    ic arama icin kullanilan `bloklu()` bir grid HUCRESININ MERKEZINE
+    bakar -- bu, A* aramasi icin yeterli bir yaklasiklik olsa da,
+    "baslangic/hedef GERCEKTEN bir engelin icinde mi" gibi KRITIK bir
+    guvenlik sorusu icin YANLIS SONUC verebilir. Sinira yakin bir nokta
+    (orn. sinirdan sadece birkac metre DISARIDA, yani GUVENLI) dustugu
+    grid hucresinin MERKEZI (hucre_m/2'ye kadar kayabilir) sinirin
+    ICINE dusebilir -- canli testte GERCEKTEN yakalandi: ucak sinirdan
+    58.6m uzaktayken (acikca GUVENLI), 15m'lik grid kuantalamasi onu
+    yanlislikla "engelin icinde" sinifladirip gereksiz bir kacis/alarm
+    modunu tetikledi."""
+    return any(math.hypot(nokta[0] - oe, nokta[1] - on) <= r for (oe, on, r) in engeller)
+
+
 def theta_star_rota(baslangic, hedef, engeller,
                      hucre_m=VARSAYILAN_HUCRE_M,
                      pay_hucre=VARSAYILAN_PAY_HUCRE,
@@ -95,9 +154,13 @@ def theta_star_rota(baslangic, hedef, engeller,
     histerezis_agirligi: 0 ise histerezis tamamen kapali (metre basi ek maliyet
                         carpani; birimi "maliyet metresi / sapma metresi")
 
-    Doner: RotaSonucu. Rota bulunamazsa `.yol_m` None olur (baslangic/hedef
-    bir engelin icinde kalmis olabilir, ya da -- teorik olarak, izgara sonlu
-    oldugu icin pratikte olmaz -- tamamen kusatilmis olabilir).
+    Doner: RotaSonucu. Rota bulunamazsa `.yol_m` None olur -- ama SADECE iki
+    durumda: (1) BASLANGIC (ucagin su anki konumu) zaten bir engelin
+    icindeyse, (2) hedef bir engelin icindeyse VE projeksiyondan (bkz.
+    `_erisilebilir_hedefe_projekte_et`) SONRA bile ulasilamiyorsa (tamamen
+    kusatilmis, pratikte cok nadir). Hedefin KENDISI bir engelin icinde
+    olmasi TEK BASINA None DONDURMEZ -- bu fonksiyon o durumda hedefi
+    otomatik olarak en yakin guvenli sinira projekte eder (asagida).
     """
     min_e, min_n, cols, rows, hucre_m = _izgara_kur(baslangic, hedef, engeller, hucre_m, pay_hucre)
 
@@ -133,13 +196,67 @@ def theta_star_rota(baslangic, hedef, engeller,
                 return False
         return True
 
-    baslangic_g = e_ye_cevir(baslangic)
-    hedef_g = e_ye_cevir(hedef)
-    bg = (round(baslangic_g[0]), round(baslangic_g[1]))
-    hg = (round(hedef_g[0]), round(hedef_g[1]))
-
-    if bloklu(*bg) or bloklu(*hg):
+    # NOT: baslangic/hedef icin blokluluk SUREKLI geometriyle kontrol
+    # edilir (`_nokta_engelde_mi`), IZGARA HUCRESI ile DEGIL -- bkz. o
+    # fonksiyonun docstring'i (canli SITL testinde bulunan bir hatanin
+    # duzeltmesi: grid kuantalamasi acikca GUVENLI bir noktayi yanlislikla
+    # "engelin icinde" sinifliyordu).
+    if _nokta_engelde_mi(baslangic, engeller):
+        # Ucagin SU ANKI konumu zaten bir engelin icinde -- takip gecikmesi,
+        # gec HSS aktivasyonu ya da (canli testte gozlemlendigi gibi) daha
+        # ONCEKI bir kacinma hatasi yuzunden olabilir. Bu ARTIK "rota
+        # bulunamadi, pes et" degil: asil hedefi UNUTUP, sadece ihlal
+        # ettigimiz bolge(ler)den EN KISA yoldan CIKISA rota cikariyoruz
+        # (guvenlik, gorevden HER ZAMAN once gelir). `kacis_modu=True`
+        # cagiran tarafa (hss_kacinma_node) bunun normal bir kacinma degil,
+        # AKTIF BIR IHLALDEN cikis oldugunu, daha yuksek sesle
+        # loglanmasi gerektigini bildirir.
+        for pay_denemesi in (hucre_m, hucre_m * 2, hucre_m * 3):
+            cikis = _erisilebilir_hedefe_projekte_et(baslangic, engeller, pay_m=pay_denemesi)
+            if not _nokta_engelde_mi(cikis, engeller):
+                return RotaSonucu([baslangic, cikis], 0, hucre_m, kacis_modu=True)
+        # Cikis noktasi bile bloklu -- ucak TAMAMEN kusatilmis (pek nadir).
+        # Bu GERCEKTEN cozumsuz bir durum, BULUNAMADI donmek dogru.
         return RotaSonucu(None, 0, hucre_m)
+
+    if _nokta_engelde_mi(hedef, engeller):
+        # ISTENEN hedefin KENDISI aktif bir HSS bolgesinin icinde -- orn.
+        # takip ettigimiz "yuva" noktasi HSS'den HABERSIZ hesaplaniyor ve
+        # bolgenin tam uzerine dusebiliyor (CANLI SITL testinde GERCEKTEN
+        # gozlemlendi). Boyle bir durumda "rota bulunamadi" deyip PES
+        # ETMEK tehlikeli: hicbir taze oneri gelmeyince consumer (bkz.
+        # uav_takip_node bayatlama mantigi) TAM DA kacinmaya calistigimiz
+        # HAM hedefe geri donuyordu. Bunun yerine hedefi, ihlal ettigi
+        # bolge(ler)in sinirinin HEMEN DISINA projekte edip ORAYA rota
+        # cikariyoruz -- ucak asil hedefine ULASAMAZ ama ona MUMKUN
+        # OLDUGUNCA YAKIN, guvenli bir noktada bekler/dolanir.
+        # NEDEN pay_m HUCRE BOYUNA GORE ARTIYOR: sinirin SADECE 1m disina
+        # (varsayilan pay_m) cikmak, IZGARA KUANTALAMASI yuzunden yetersiz
+        # kalabilir -- o noktanin dustugu hucrenin MERKEZI, hucre_m genis
+        # oldugunda (orn. 15m) hala engelin efektif yaricapi icinde
+        # kalabilir (bu, testte GERCEKTEN yakalandi). Bu yuzden bloklu
+        # cikarsa payı bir hucre daha genisletip TEKRAR deniyoruz -- en
+        # fazla birkac hucre genisliginde bir "guvenlik marjini" ekler,
+        # asil hedeften onemli bir sapma yaratmaz.
+        for pay_denemesi in (hucre_m, hucre_m * 2, hucre_m * 3):
+            hedef = _erisilebilir_hedefe_projekte_et(hedef, engeller, pay_m=pay_denemesi)
+            if not _nokta_engelde_mi(hedef, engeller):
+                break
+        else:
+            # Projeksiyon sonrasi bile bloklu -- pek nadir (orn. cok
+            # sayida ust uste binen bolge tarafindan tamamen kusatilmis
+            # bir nokta). Gercekten cikilacak yer yoksa BULUNAMADI donmek
+            # dogru cagri.
+            return RotaSonucu(None, 0, hucre_m)
+
+    # bg/hg (grid indisleri) SADECE simdi hesaplaniyor -- olasi hedef
+    # projeksiyonundan SONRA, A* aramasinin baslangic/bitis anahtarlari
+    # olarak. Blokluluk KARARI zaten yukarida SUREKLI geometriyle verildi;
+    # buradaki grid indeksleri sadece aramanin ic calismasi icindir.
+    baslangic_g = e_ye_cevir(baslangic)
+    bg = (round(baslangic_g[0]), round(baslangic_g[1]))
+    hedef_g = e_ye_cevir(hedef)
+    hg = (round(hedef_g[0]), round(hedef_g[1]))
 
     if bg == hg:
         # Baslangic ve hedef ayni hucreye dustu (birbirine cok yakinlar).
@@ -261,3 +378,49 @@ def yolda_nokta(yol_m, mesafe_m):
             return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
         kalan -= seg
     return yol_m[-1]
+
+
+def guvenli_ileri_nokta(yol_m, engeller, azami_mesafe_m, adim_m=2.0):
+    """`yol_m` uzerinde, BASLANGICTAN GORUS HATTI hala ACIK kalan en uzak
+    noktayi dondurur (azami_mesafe_m ile sinirli).
+
+    NEDEN GEREKLI (canli SITL testinde bulunan bir hatanin duzeltmesi):
+    `yolda_nokta` SADECE rota UZUNLUGUNA gore nokta secer -- rota bir
+    engelin ETRAFINDAN donuyorsa, "yayin ufku" kadar ileri gidildiginde
+    donusun DIGER TARAFINA (engelin arkasina) duson bir nokta cikabilir.
+    O nokta TEK BASINA guvenli olsa da, ucagin SU ANKI konumundan oraya
+    DUZ CIZGIYLE gitmesi (ArduPilot GUIDED modda tam olarak budur) engelin
+    TAM ORTASINDAN gecebilir -- rotanin KENDISI degil, ona giden DUZ
+    CIZGI tehlikeli olur. Bu fonksiyon: baslangictan GORUS HATTI hala
+    acik olan en uzak noktayi verir; donus koseye gelince daha ileri
+    gitmeyi durdurur, bir sonraki (hizli) replan turunde ucak koseye
+    yaklastikca nokta otomatik ilerler.
+
+    NOT: kacis modunda (bkz. hss_kacinma_node) KULLANILMAZ -- baslangic
+    zaten bir engelin icinde oldugu icin BASLANGICTAN her segment
+    "engele yakin" sayilir, bu fonksiyon 0 ilerleme donerdi. Kacis rotasi
+    zaten dogrudan (2 nokta, engelin disina projekte edilmis) oldugu icin
+    orada dogrudan rotanin SONU kullanilir."""
+    if not yol_m:
+        return None
+    baslangic = yol_m[0]
+    if len(yol_m) == 1:
+        return baslangic
+
+    def serbest_mi(nokta):
+        return all(
+            _nokta_dogru_mesafesi((oe, on), baslangic, nokta) > r
+            for (oe, on, r) in engeller
+        )
+
+    toplam = yol_uzunlugu_m(yol_m)
+    azami = max(0.0, min(azami_mesafe_m, toplam))
+    en_iyi = baslangic
+    mesafe = 0.0
+    while mesafe < azami:
+        mesafe = min(mesafe + adim_m, azami)
+        aday = yolda_nokta(yol_m, mesafe)
+        if aday is None or not serbest_mi(aday):
+            break
+        en_iyi = aday
+    return en_iyi
