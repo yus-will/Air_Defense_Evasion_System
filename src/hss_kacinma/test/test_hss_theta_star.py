@@ -8,7 +8,9 @@ import math
 
 from hss_kacinma.hss_theta_star import (
     _erisilebilir_hedefe_projekte_et,
+    _poligon_sinirina_projekte_et,
     guvenli_ileri_nokta,
+    nokta_poligon_icinde_mi,
     theta_star_rota,
     yol_uzunlugu_m,
     yolda_nokta,
@@ -272,6 +274,85 @@ def test_guvenli_ileri_nokta_azami_mesafeyi_asmaz():
     nokta = guvenli_ileri_nokta(yol, engeller=[], azami_mesafe_m=1000.0)
     # Yol uzunlugunu (100m) asmamali.
     assert nokta[0] <= 100.0 + 1e-6
+
+
+# ---------- yarisma alani siniri (poligon kisiti) ----------
+#
+# Kullanicinin sorusu ("kaçınmayı da alan sınırına göre çalıştıralım mı")
+# uzerine eklendi: alanin DISI, HSS bolgeleriyle AYNI Theta* aramasina,
+# AYNI maliyetle "engel" olarak dahil edildi (ayri bir katman degil).
+
+# Basit 100x100'luk kare alan, (0,0)-(100,0)-(100,100)-(0,100).
+_KARE_ALAN = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]
+
+
+def testnokta_poligon_icinde_mi_temel():
+    assert nokta_poligon_icinde_mi((50.0, 50.0), _KARE_ALAN) is True
+    assert nokta_poligon_icinde_mi((150.0, 50.0), _KARE_ALAN) is False
+    assert nokta_poligon_icinde_mi((-10.0, 50.0), _KARE_ALAN) is False
+
+
+def test_poligon_sinirina_projekte_et_iceri_iter():
+    disarida = (150.0, 50.0)  # sag kenarin 50m disinda
+    icerde = _poligon_sinirina_projekte_et(disarida, _KARE_ALAN, pay_m=5.0)
+    assert nokta_poligon_icinde_mi(icerde, _KARE_ALAN) is True
+    # En yakin kenara (x=100) projekte edilip merkeze (50,50) dogru 5m
+    # itilmis olmali -- yani x koordinati 100'den kucuk olmali.
+    assert icerde[0] < 100.0
+
+
+def test_hedef_alan_disindaysa_yine_de_rota_bulunur():
+    baslangic = (50.0, 50.0)
+    hedef = (200.0, 50.0)  # alanin cok disinda
+    sonuc = theta_star_rota(baslangic, hedef, engeller=[], sinir_koseleri=_KARE_ALAN, hucre_m=10.0)
+    assert sonuc.yol_m is not None
+    son = sonuc.yol_m[-1]
+    assert nokta_poligon_icinde_mi(son, _KARE_ALAN) is True
+
+
+def test_baslangic_alan_disindaysa_kacis_moduna_gecer():
+    baslangic = (150.0, 50.0)  # alanin disinda
+    hedef = (50.0, 50.0)
+    sonuc = theta_star_rota(baslangic, hedef, engeller=[], sinir_koseleri=_KARE_ALAN, hucre_m=10.0)
+    assert sonuc.yol_m is not None
+    assert sonuc.kacis_modu is True
+    assert nokta_poligon_icinde_mi(sonuc.yol_m[-1], _KARE_ALAN) is True
+
+
+def test_rota_alanin_disina_cikmaz():
+    """Ikisi de alanin icindeyken bile, ARADAKI rota disariya SAPMAMALI --
+    bu, alan sinirinin sadece uc noktalarda degil, A* aramasinin ICINDE
+    (bloklu()) de calistigini dogrular."""
+    baslangic = (5.0, 50.0)
+    hedef = (95.0, 50.0)
+    # Alanin SAG UST kösesini keserek disariya cikan dar bir "L" alan --
+    # duz cizgi kesinlikle disina tasar.
+    dar_alan = [(0.0, 0.0), (100.0, 0.0), (100.0, 60.0), (50.0, 60.0),
+                (50.0, 100.0), (0.0, 100.0)]
+    sonuc = theta_star_rota(baslangic, hedef, engeller=[], sinir_koseleri=dar_alan, hucre_m=5.0)
+    assert sonuc.yol_m is not None
+    for i in range(1, len(sonuc.yol_m)):
+        a, b = sonuc.yol_m[i - 1], sonuc.yol_m[i]
+        for t in [k / 20.0 for k in range(21)]:
+            p = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+            assert nokta_poligon_icinde_mi(p, dar_alan), f'rota alan disina cikti: {p}'
+
+
+def test_guvenli_ileri_nokta_alan_disina_cikmaz():
+    """guvenli_ileri_nokta da (sadece theta_star_rota degil) sinira
+    saygi gostermeli -- LOS kontrolu engellerle AYNI mantikta calismali."""
+    yol = [(50.0, 50.0), (150.0, 50.0)]  # duz cizgi alanin disina cikiyor
+    nokta = guvenli_ileri_nokta(yol, engeller=[], azami_mesafe_m=100.0, sinir_koseleri=_KARE_ALAN)
+    assert nokta[0] <= 100.0 + 1e-6
+
+
+def test_sinir_verilmezse_eski_davranis_degismez():
+    """Geriye donuk uyumluluk: sinir_koseleri=None (varsayilan) iken hicbir
+    davranis degismemeli -- mevcut cagrilar/testler etkilenmemeli."""
+    baslangic, hedef = (0.0, 0.0), (200.0, 0.0)
+    sonuc = theta_star_rota(baslangic, hedef, engeller=[], hucre_m=10.0)
+    assert sonuc.yol_m is not None
+    assert sonuc.kacis_modu is False
 
 
 def _nokta_dogru_mesafesi_test_yardimci(engel, a, b):

@@ -60,8 +60,9 @@ hss_kacinma/
 ├── hss_harita_sunucusu.py  Harita (Leaflet/OSM) üzerinde bölge koyma + canlı uçak konumu
 config/hss_bolgeleri.json   HSS bölge tanımları (merkez, yarıçap, güvenlik payı, aktif/pasif)
 launch/hss_kacinma.launch.py
-test/test_hss_theta_star.py       Algoritmanın birim testleri (engelden kaçınma + histerezis kanıtı)
+test/test_hss_theta_star.py       Algoritmanın birim testleri (engelden kaçınma + histerezis + alan sınırı kanıtı)
 test/test_bolge_yeniden_yukleme.py  Canlı yeniden yükleme + bozuk/silinmiş dosyada bölgelerin korunması
+test/test_yarisma_alani.py        Alan sınırı: yükleme, canlı yeniden yükleme, alan-dışı durum tespiti
 ```
 
 ## HSS bölgelerini yönetme
@@ -101,19 +102,26 @@ Emniyet davranışı, sırasıyla önemli olanlar:
 
 İzlemeyi tamamen kapatmak için `-p bolge_yenileme_hz:=0.0`.
 
-### Yarışma alanı sınırı (görsel katman)
+### Yarışma alanı sınırı (gerçek bir kısıt — HSS bölgeleriyle AYNI aramada)
 
 Haritada, sağ panelde "Yarışma alanı sınırı" bölümünden **Çizmeye
 Başla** ile haritaya tıklayarak sınır köşeleri eklenir, **Bitir** ile
 poligon kapatılır. Kaydet ile aynı anda hem bölgeler hem bu sınır
 kaydedilir (ayrı bir `yarisma_alani.json` dosyasına, `-p
-alan_dosyasi:=...` ile yol değiştirilebilir).
+alan_dosyasi:=...` ile yol değiştirilebilir) — **canlı yeniden
+yükleme** de HSS bölgeleriyle birebir aynı (`bolge_yenileme_hz`,
+atomik yazım, bozuk/silinen dosyada ESKI sınırın korunması).
 
-**Sadece görsel** — sahneyi kurarken pisti/sınırı HSS bölgeleriyle
-birlikte görebilmek için. `hss_kacinma_node` bu dosyayı okumuyor,
-"alan dışına çıkma" kaçınma hesabına bir kısıt olarak girmiyor. Bunu
-gerçek bir kısıt yapmak (kaçınmanın sınırı da hesaba katması) ayrı bir
-mimari karar — istenirse ayrıca konuşulup eklenir.
+**Ayrı bir katman DEĞİL:** alanın DIŞI, `theta_star_rota`'nın Theta*
+aramasında HSS bölgeleriyle **aynı maliyette bir "engel"** olarak
+değerlendirilir (bkz. `hss_theta_star.py`, `sinir_koseleri`). Bu,
+işlem gücü acısından neredeyse bedavadır -- izgara zaten (baslangic +
+hedef + aktif bolgeler etrafinda) yerel kuruluyor, sinir kontrolu
+hucre basina bir nokta-poligon testi eklemekten ibaret. Hedef alanin
+disindaysa en yakin kenara projekte edilir; ucagin kendisi alanin
+disina cikarsa (`kacis_modu`) gorev hedefi birakilip alana geri donusa
+rota cikarilir -- HSS bolgesi ihlaliyle BIREBIR ayni mekanizma.
+`hss_kacinma/durum`'da `alan_disinda` alani bu durumu ayrica bildirir.
 
 ## Neden düğümler ayrı
 

@@ -119,7 +119,11 @@ from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import String
 
 from hss_kacinma.hss_bolge import HssBolgesi, HssDurumu, _lat_lon_uret, _yerel_metre
-from hss_kacinma.hss_theta_star import guvenli_ileri_nokta, theta_star_rota
+from hss_kacinma.hss_theta_star import (
+    guvenli_ileri_nokta,
+    nokta_poligon_icinde_mi,
+    theta_star_rota,
+)
 
 
 def bolgeleri_dosyadan_yukle(yol):
@@ -168,6 +172,35 @@ def bolgeleri_dosyadan_yukle(yol):
     return bolgeler
 
 
+def alan_dosyadan_yukle(yol):
+    """yarisma_alani.json (hss_harita_sunucusu'nun yazdigi) okuyup
+    [(lat, lon), ...] kose listesine cevirir.
+
+    Ayni dosya, hss_harita'nin arayuzunde CIZILIP kaydediliyor -- bkz.
+    o dosyadaki '/api/alan' uc noktasi. AYNI HATA FELSEFESI: bozuk/eksik
+    dosyada exception FIRLATIR, sessizce bos liste DONDURMEZ (cagiran
+    taraf -- HssKacinmaNode._alani_tazele -- hatayi gorup ESKI sinirin
+    korunmasina karar verir)."""
+    if not yol:
+        return []
+    with open(yol) as f:
+        veri = json.load(f)
+    if not isinstance(veri, dict):
+        raise TypeError(f'JSON kokunde sozluk bekleniyordu, {type(veri).__name__} geldi')
+    ham_koseler = veri.get('koseler', [])
+    if not isinstance(ham_koseler, list):
+        raise TypeError(f"'koseler' bir liste olmali, {type(ham_koseler).__name__} geldi")
+
+    koseler = []
+    for i, k in enumerate(ham_koseler):
+        lat = float(k['lat'])
+        lon = float(k['lon'])
+        if not (math.isfinite(lat) and math.isfinite(lon)):
+            raise ValueError(f'kose[{i}] sonlu degil: lat={lat}, lon={lon}')
+        koseler.append((lat, lon))
+    return koseler
+
+
 class HssKacinmaNode(Node):
 
     def __init__(self, **kwargs):
@@ -177,6 +210,11 @@ class HssKacinmaNode(Node):
         super().__init__('hss_kacinma_node', **kwargs)
 
         self.declare_parameter('bolgeler_dosyasi', '')
+        # Yarisma alani siniri -- HSS bolgeleriyle AYNI Theta* aramasina
+        # gercek bir kisit olarak dahil edilir (alanin DISI = engel, bkz.
+        # hss_theta_star.theta_star_rota `sinir_koseleri`). Bos/3'ten az
+        # koseli ise kisit tamamen yok sayilir (varsayilan davranis).
+        self.declare_parameter('alan_dosyasi', '')
         self.declare_parameter('own_navsat_topic', 'uav1/mavros/global_position/global')
         self.declare_parameter('durum_topic', 'hss_kacinma/durum')
         self.declare_parameter('onerilen_hedef_topic', 'hss_kacinma/onerilen_hedef')
@@ -221,6 +259,7 @@ class HssKacinmaNode(Node):
         self.declare_parameter('bolge_yenileme_hz', 2.0)
 
         self.bolgeler_dosyasi = self.get_parameter('bolgeler_dosyasi').value
+        self.alan_dosya_yolu = self.get_parameter('alan_dosyasi').value
         own_navsat_topic = self.get_parameter('own_navsat_topic').value
         durum_topic = self.get_parameter('durum_topic').value
         onerilen_hedef_topic = self.get_parameter('onerilen_hedef_topic').value
@@ -260,6 +299,12 @@ class HssKacinmaNode(Node):
         self._son_okuma_hatasi = None
         self._bolgeleri_tazele(ilk_yukleme=True)
 
+        # Yarisma alani siniri -- ayni desen, ayni nedenle (bkz. yukarisi).
+        self.alan_koseleri = []
+        self._alan_dosya_imzasi = None
+        self._alan_son_okuma_hatasi = None
+        self._alani_tazele(ilk_yukleme=True)
+
         self.own_navsat_sub = self.create_subscription(
             NavSatFix, own_navsat_topic, self._own_navsat_cb, qos_profile_sensor_data)
         if hedef_navsat_topic:
@@ -279,17 +324,20 @@ class HssKacinmaNode(Node):
         mod = ('TAKIP (' + hedef_navsat_topic + ')' if hedef_navsat_topic
                else ('DUZ (' + f'{self.duz_hedef_lat:.6f},{self.duz_hedef_lon:.6f}' + ')'
                      if not math.isnan(self.duz_hedef_lat) else 'YOK (hedef tanimlanmadi)'))
+        alan_durumu = (
+            f'{len(self.alan_koseleri)} kose (aktif)' if len(self.alan_koseleri) >= 3 else 'yok')
         self.get_logger().info(
             f"Baslatildi. {len(self.bolgeler)} HSS bolgesi yuklendi | mod={mod} | "
             f"kendi konum: '{own_navsat_topic}' | durum -> '{durum_topic}' "
             f"({durum_hz} Hz) | onerilen hedef -> '{onerilen_hedef_topic}' ({replan_hz} Hz) | "
             f"histerezis={'acik' if self.histerezis_aktif else 'kapali'} | "
             f"bolge dosyasi canli izleme="
-            f"{f'{bolge_yenileme_hz} Hz' if bolge_yenileme_hz > 0.0 else 'KAPALI'}")
+            f"{f'{bolge_yenileme_hz} Hz' if bolge_yenileme_hz > 0.0 else 'KAPALI'} | "
+            f"yarisma alani siniri={alan_durumu}")
 
     # ---------- bolge dosyasi: canli yeniden yukleme ----------
 
-    def _dosya_imzasi_al(self):
+    def _dosya_imzasi_al(self, yol):
         """Dosyanin 'degisti mi' imzasi: (mtime_ns, boyut). Yoksa None.
 
         NEDEN stat, inotify degil: inotify icin yeni bir bagimlilik
@@ -301,10 +349,10 @@ class HssKacinmaNode(Node):
         cozunurlugu kaba olabiliyor; ayni saniye icinde yapilan iki kaydi
         ayirt edemeyebilir. Boyut bunu buyuk olcude kapatir, kalan kenar
         durumu da zaten bir sonraki turda yakalanir."""
-        if not self.bolgeler_dosyasi:
+        if not yol:
             return None
         try:
-            st = os.stat(self.bolgeler_dosyasi)
+            st = os.stat(yol)
         except OSError:
             return None
         return (st.st_mtime_ns, st.st_size)
@@ -324,7 +372,7 @@ class HssKacinmaNode(Node):
            yeni set altinda onu "tercih edilen taraf" saymak yanlis yone
            cekerdi. Guvenligi etkilemez (blocked() kontrolu mutlak), ama
            dogru olan referansi birakmak."""
-        imza = self._dosya_imzasi_al()
+        imza = self._dosya_imzasi_al(self.bolgeler_dosyasi)
         if not ilk_yukleme and imza == self._dosya_imzasi:
             return False
 
@@ -398,8 +446,66 @@ class HssKacinmaNode(Node):
             self._son_okuma_hatasi = mesaj
             self.get_logger().error(mesaj)
 
+    def _alani_tazele(self, ilk_yukleme=False):
+        """Yarisma alani sinir dosyasini `_bolgeleri_tazele` ile AYNI
+        desende izler/yeniden yukler -- ayni sebeplerle (atomik yazim,
+        hata durumunda ESKI sinirin korunmasi, degisiklikte histerezis
+        sifirlanmasi). Alan artik SADECE gorsel degil -- Theta* aramasina
+        gercek bir kisit olarak giriyor (bkz. hss_theta_star.py,
+        `sinir_koseleri`), bu yuzden ayni ciddiyetle ele alinmali:
+        3'ten az koseli/bozuk bir dosya "sinir kisiti yok" anlamina
+        gelir (theta_star_rota bunu kendisi de kontrol eder, burada
+        cift guvenlik)."""
+        imza = self._dosya_imzasi_al(self.alan_dosya_yolu)
+        if not ilk_yukleme and imza == self._alan_dosya_imzasi:
+            return False
+
+        if imza is None:
+            self._alan_dosya_imzasi = None
+            if not ilk_yukleme and self.alan_koseleri:
+                self._alan_hata_bildir(
+                    f"Yarisma alani dosyasi kayboldu ('{self.alan_dosya_yolu}'). "
+                    f"Mevcut sinir ({len(self.alan_koseleri)} kose) KORUNUYOR.")
+            return False
+
+        try:
+            yeni = alan_dosyadan_yukle(self.alan_dosya_yolu)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            if ilk_yukleme:
+                self._alan_hata_bildir(
+                    f"Yarisma alani dosyasi BASLANGICTA okunamadi "
+                    f"('{self.alan_dosya_yolu}'): {e}. Sinir kisiti olmadan "
+                    f"calisiliyor -- dosya duzeltilir duzeltilmez kendiliginden "
+                    f"yuklenecek.")
+            else:
+                self._alan_hata_bildir(
+                    f"Yarisma alani dosyasi okunamadi ('{self.alan_dosya_yolu}'): {e}. "
+                    f"Mevcut sinir ({len(self.alan_koseleri)} kose) KORUNUYOR.")
+            return False
+
+        self._alan_dosya_imzasi = imza
+        self._alan_son_okuma_hatasi = None
+        if not ilk_yukleme and yeni == self.alan_koseleri:
+            return False
+
+        self.alan_koseleri = yeni
+        if ilk_yukleme:
+            return False
+
+        self._onceki_yol_lat_lon = None
+        self.get_logger().info(
+            f'Yarisma alani siniri YENIDEN YUKLENDI: {len(yeni)} kose. '
+            f'Histerezis referansi sifirlandi.')
+        return True
+
+    def _alan_hata_bildir(self, mesaj):
+        if mesaj != self._alan_son_okuma_hatasi:
+            self._alan_son_okuma_hatasi = mesaj
+            self.get_logger().error(mesaj)
+
     def _bolge_yenileme_tick(self):
         self._bolgeleri_tazele()
+        self._alani_tazele()
 
     # ---------- abonelikler ----------
 
@@ -450,6 +556,14 @@ class HssKacinmaNode(Node):
                     self.own_lat, self.own_lon, hedef[0], hedef[1]):
                 durum.risk_altinda.append(bolge.isim)
 
+        if len(self.alan_koseleri) >= 3:
+            own_m = (0.0, 0.0)
+            sinir_m = [
+                _yerel_metre(lat, lon, self.own_lat, self.own_lon)
+                for (lat, lon) in self.alan_koseleri
+            ]
+            durum.alan_disinda = not nokta_poligon_icinde_mi(own_m, sinir_m)
+
         return durum
 
     def _degerlendir_tick(self):
@@ -461,6 +575,7 @@ class HssKacinmaNode(Node):
             'ihlal_edilen': durum.ihlal_edilen,
             'risk_altinda': durum.risk_altinda,
             'en_yakin_mesafe_m': mesafe,
+            'alan_disinda': durum.alan_disinda,
         })
         self.durum_pub.publish(mesaj)
 
@@ -475,11 +590,17 @@ class HssKacinmaNode(Node):
         hedef_lat, hedef_lon = hedef
 
         aktif_bolgeler = [b for b in self.bolgeler if b.aktif]
-        if not aktif_bolgeler:
-            # Kacinilacak hicbir sey yok -- dogrudan hedefi oner, Theta*
-            # aramasina gerek yok. Histerezis referansini da temizle: eski
-            # bir dolanma rotasi artik anlamsiz, bir sonraki HSS aktivasyonunda
-            # onu "onceki rota" sanip yanlis yone cekmesin.
+        sinir_gecerli = len(self.alan_koseleri) >= 3
+        if not aktif_bolgeler and not sinir_gecerli:
+            # Kacinilacak hicbir sey yok (ne HSS bolgesi ne yarisma alani
+            # siniri) -- dogrudan hedefi oner, Theta* aramasina gerek yok.
+            # Histerezis referansini da temizle: eski bir dolanma rotasi
+            # artik anlamsiz, bir sonraki aktivasyonda onu "onceki rota"
+            # sanip yanlis yone cekmesin.
+            #
+            # DIKKAT: bu kisayol SADECE ikisi de yoksa alinir -- sadece
+            # aktif_bolgeler bos diye kisayola girersek, sinir kisiti tek
+            # basina varken (hic HSS bolgesi olmadan) sessizce YOK SAYILIRDI.
             self._onceki_yol_lat_lon = None
             self._hedefi_yayinla(hedef_lat, hedef_lon)
             return
@@ -494,6 +615,14 @@ class HssKacinmaNode(Node):
              b.efektif_yaricap_m)
             for b in aktif_bolgeler
         ]
+        # Yarisma alani siniri -- ayni yerel duzleme (own konum orijinli)
+        # projekte edilip Theta*'ya HSS bolgeleriyle AYNI aramada, "alanin
+        # DISI = engel" kisiti olarak veriliyor (bkz. hss_theta_star.py).
+        sinir_koseleri_m = (
+            [_yerel_metre(lat, lon, self.own_lat, self.own_lon)
+             for (lat, lon) in self.alan_koseleri]
+            if sinir_gecerli else None
+        )
         onceki_yol_m = None
         if self.histerezis_aktif and self._onceki_yol_lat_lon:
             onceki_yol_m = [
@@ -502,7 +631,7 @@ class HssKacinmaNode(Node):
             ]
 
         sonuc = theta_star_rota(
-            baslangic_m, hedef_m, engeller_m,
+            baslangic_m, hedef_m, engeller_m, sinir_koseleri=sinir_koseleri_m,
             hucre_m=self.hucre_m, pay_hucre=self.pay_hucre,
             onceki_yol_m=onceki_yol_m,
             histerezis_agirligi=(self.histerezis_agirligi if self.histerezis_aktif else 0.0))
@@ -568,7 +697,8 @@ class HssKacinmaNode(Node):
             # GECMEZ (bkz. o fonksiyonun docstring'i).
             replan_periyodu_s = 1.0 / max(self.replan_hz, 0.1)
             azami_mesafe_m = self.seyir_hizi_mps * max(self.yayin_ufuk_s, replan_periyodu_s)
-            nokta_m = guvenli_ileri_nokta(sonuc.yol_m, engeller_m, azami_mesafe_m)
+            nokta_m = guvenli_ileri_nokta(
+                sonuc.yol_m, engeller_m, azami_mesafe_m, sinir_koseleri=sinir_koseleri_m)
         nokta_lat, nokta_lon = _lat_lon_uret(nokta_m[0], nokta_m[1], self.own_lat, self.own_lon)
 
         if not sonuc.kacis_modu:

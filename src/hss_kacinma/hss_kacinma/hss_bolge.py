@@ -148,7 +148,11 @@ class HssDurumu:
     ihlal_edilen: list = field(default_factory=list)   # icindeyiz
     risk_altinda: list = field(default_factory=list)    # rota kesisiyor ama henuz icinde degiliz
     en_yakin_mesafe_m: float = float('inf')
+    # Yarisma alani siniri tanimliysa VE ucak onun disindaysa True. HSS
+    # bolgelerinden BAGIMSIZ bir alan -- "guvensiz" olmanin ikinci turu
+    # (bkz. hss_theta_star._nokta_guvensiz_mi ile ayni ayrim).
+    alan_disinda: bool = False
 
     @property
     def guvenli_mi(self):
-        return not self.ihlal_edilen and not self.risk_altinda
+        return not self.ihlal_edilen and not self.risk_altinda and not self.alan_disinda
