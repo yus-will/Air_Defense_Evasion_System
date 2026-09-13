@@ -28,7 +28,18 @@ VERİ AKIŞI
     hss_kacinma/durum               ─┼─> (kilitli, thread-safe durum) ─> GET /api/telemetri
     hss_kacinma/onerilen_hedef      ─┘
 
-    hss_bolgeleri.json  <────────────── GET/POST /api/bolgeler (tarayıcıdan)
+    hss_bolgeleri.json   <───────────── GET/POST /api/bolgeler (tarayıcıdan)
+    yarisma_alani.json   <───────────── GET/POST /api/alan (tarayıcıdan)
+
+YARIŞMA ALANI (görsel katman, kaçınma mantığına GİRMİYOR)
+------------------------------------------------------------
+HSS bölgelerinden AYRI bir kavram: dairesel değil, haritadan tıklayarak
+çizilen bir POLİGON (köşe noktaları). Şu an SADECE görselleştirme
+amaçlı -- hss_kacinma_node bunu OKUMUYOR, "alan dışına çıkma" bir
+kısıt olarak aramaya dahil DEĞİL (bu, CLAUDE.md #38 kapsamında ayrı bir
+mimari karar: kaçınma algoritmasına yeni bir kısıt eklemek). Buradaki
+amaç sadece sahneyi kurarken/anlatırken pist + HSS bölgelerini birlikte
+görebilmek.
 
 Kullanım:
     ros2 run hss_kacinma hss_harita --ros-args \\
@@ -62,10 +73,10 @@ VARSAYILAN_MERKEZ_LAT = -35.363
 VARSAYILAN_MERKEZ_LON = 149.165
 
 
-def _varsayilan_dosya_yolu():
+def _varsayilan_dosya_yolu(dosya_adi):
     try:
         from ament_index_python.packages import get_package_share_directory
-        return os.path.join(get_package_share_directory('hss_kacinma'), 'config', 'hss_bolgeleri.json')
+        return os.path.join(get_package_share_directory('hss_kacinma'), 'config', dosya_adi)
     except Exception:
         return ''
 
@@ -75,13 +86,15 @@ class HaritaNode(Node):
     def __init__(self):
         super().__init__('hss_harita_sunucusu')
 
-        self.declare_parameter('bolgeler_dosyasi', _varsayilan_dosya_yolu())
+        self.declare_parameter('bolgeler_dosyasi', _varsayilan_dosya_yolu('hss_bolgeleri.json'))
+        self.declare_parameter('alan_dosyasi', _varsayilan_dosya_yolu('yarisma_alani.json'))
         self.declare_parameter('ucaklar', VARSAYILAN_UCAKLAR)
         self.declare_parameter('durum_topic', 'hss_kacinma/durum')
         self.declare_parameter('onerilen_hedef_topic', 'hss_kacinma/onerilen_hedef')
         self.declare_parameter('port', 8765)
 
         self.dosya_yolu = self.get_parameter('bolgeler_dosyasi').value
+        self.alan_dosya_yolu = self.get_parameter('alan_dosyasi').value
         ucaklar_ham = list(self.get_parameter('ucaklar').value)
         durum_topic = self.get_parameter('durum_topic').value
         onerilen_hedef_topic = self.get_parameter('onerilen_hedef_topic').value
@@ -92,6 +105,7 @@ class HaritaNode(Node):
         self._durum = None
         self._onerilen = None
         self._veri = self._dosyadan_yukle()
+        self._alan = self._alan_dosyadan_yukle()
 
         for giris in ucaklar_ham:
             if ':' not in giris:
@@ -111,7 +125,8 @@ class HaritaNode(Node):
 
         self.get_logger().info(
             f"Baslatildi. Ucaklar: {list(self._ucaklar.keys())} | "
-            f"bolge dosyasi: '{self.dosya_yolu}' | http://localhost:{self.port}")
+            f"bolge dosyasi: '{self.dosya_yolu}' | alan dosyasi: '{self.alan_dosya_yolu}' "
+            f"({len(self._alan)} kose) | http://localhost:{self.port}")
 
     # ---------- abonelikler (ROS thread'inde calisir) ----------
 
@@ -151,6 +166,13 @@ class HaritaNode(Node):
         veri.setdefault('bolgeler', [])
         return veri
 
+    def _alan_dosyadan_yukle(self):
+        if self.alan_dosya_yolu and os.path.exists(self.alan_dosya_yolu):
+            with open(self.alan_dosya_yolu) as f:
+                veri = json.load(f)
+            return list(veri.get('koseler', []))
+        return []
+
     # ---------- HTTP handler'in cagirdigi, thread-safe erisim ----------
 
     def telemetri_al(self):
@@ -182,6 +204,19 @@ class HaritaNode(Node):
             f'{len(bolgeler)} bolge kaydedildi -> {self.dosya_yolu} '
             f'(calisan hss_kacinma_node bunu kendiliginden yeniden yukler)')
 
+    def alani_al(self):
+        with self._kilit:
+            return list(self._alan)
+
+    def alani_kaydet(self, koseler):
+        if not self.alan_dosya_yolu:
+            raise RuntimeError('alan_dosyasi parametresi tanimli degil')
+        with self._kilit:
+            self._alan = koseler
+            bolge_dosyasi_yaz(self.alan_dosya_yolu, {'koseler': koseler})
+        self.get_logger().info(
+            f'Yarisma alani kaydedildi ({len(koseler)} kose) -> {self.alan_dosya_yolu}')
+
 
 def _handler_sinifi_uret(node):
     class Handler(BaseHTTPRequestHandler):
@@ -209,12 +244,14 @@ def _handler_sinifi_uret(node):
                 self._json_gonder(node.telemetri_al())
             elif self.path == '/api/bolgeler':
                 self._json_gonder({'bolgeler': node.bolgeleri_al()})
+            elif self.path == '/api/alan':
+                self._json_gonder({'koseler': node.alani_al()})
             else:
                 self.send_response(404)
                 self.end_headers()
 
         def do_POST(self):
-            if self.path != '/api/bolgeler':
+            if self.path not in ('/api/bolgeler', '/api/alan'):
                 self.send_response(404)
                 self.end_headers()
                 return
@@ -222,7 +259,10 @@ def _handler_sinifi_uret(node):
             govde = self.rfile.read(uzunluk)
             try:
                 veri = json.loads(govde)
-                node.bolgeleri_kaydet(veri['bolgeler'])
+                if self.path == '/api/bolgeler':
+                    node.bolgeleri_kaydet(veri['bolgeler'])
+                else:
+                    node.alani_kaydet(veri['koseler'])
                 self._json_gonder({'tamam': True})
             except (json.JSONDecodeError, KeyError, RuntimeError, OSError) as e:
                 self._json_gonder({'tamam': False, 'hata': str(e)}, 400)
@@ -277,6 +317,7 @@ HTML_SAYFA = r"""<!doctype html>
       <span><i class="nokta" style="background:#1c5fc9"></i>uçaklar (mavi/turuncu/...)</span>
       <span><i class="nokta" style="background:#c73a2f"></i>HSS bölgesi</span>
       <span><i class="nokta" style="background:#0f8a5f"></i>önerilen hedef</span>
+      <span><i style="width:14px;height:0;border-top:2px dashed #7a4fc9;display:inline-block"></i>yarışma alanı</span>
     </div>
     <div id="hint">Boş bir noktaya tıkla → yeni HSS ekle. Mevcut bir daireye tıkla → sil / aktif-pasif yap.</div>
 
@@ -286,6 +327,17 @@ HTML_SAYFA = r"""<!doctype html>
 
     <div class="alt-baslik">Bölgeler</div>
     <div id="bolge-liste"></div>
+
+    <div class="alt-baslik">Yarışma alanı sınırı</div>
+    <div id="alan-hint" style="font-size:11.5px;color:var(--text-dim);line-height:1.5">
+      Sadece görsel katman -- kaçınma hesabına girmez. "Çizmeye başla"ya
+      bas, haritada sınır köşelerine sırayla tıkla, "Bitir" ile kapat.
+    </div>
+    <div class="satir" style="gap:5px">
+      <button id="btn-alan-cizmeye-basla" style="flex:1">Çizmeye Başla</button>
+      <button id="btn-alan-bitir" style="flex:1" disabled>Bitir</button>
+    </div>
+    <button id="btn-alan-temizle" class="danger">Alanı Temizle</button>
 
     <div style="flex:1"></div>
     <button id="btn-ucaklara-git">Uçaklara Git</button>
@@ -311,6 +363,79 @@ HTML_SAYFA = r"""<!doctype html>
   var kirli = false;
   var ilkMerkezlemeYapildi = false;
   var sayacIsim = 1;
+
+  // ---------- yarışma alanı (poligon, sadece görsel) ----------
+  var alanKoseleri = [];      // [{lat, lon}, ...] -- KAYDEDİLMİŞ/son durum
+  var alanKatmani = null;     // L.polygon -- kaydedilmiş/tamamlanmış hali
+  var alanCizimModu = false;
+  var alanCizimKoseleri = []; // çizim SIRASINDAKİ taslak köşeler
+  var alanCizimCizgisi = null;    // L.polyline -- taslak önizleme
+  var alanCizimIsaretleri = [];   // L.circleMarker[] -- taslak köşe noktaları
+
+  function alanCiz() {
+    if (alanKatmani) { map.removeLayer(alanKatmani); alanKatmani = null; }
+    if (alanKoseleri.length >= 2) {
+      alanKatmani = L.polygon(alanKoseleri.map(function (k) { return [k.lat, k.lon]; }), {
+        color: '#7a4fc9', weight: 2, dashArray: '6 5', fill: false
+      }).addTo(map);
+    }
+  }
+
+  function alanTaslakCiz() {
+    if (alanCizimCizgisi) { map.removeLayer(alanCizimCizgisi); alanCizimCizgisi = null; }
+    alanCizimIsaretleri.forEach(function (m) { map.removeLayer(m); });
+    alanCizimIsaretleri = alanCizimKoseleri.map(function (k) {
+      return L.circleMarker([k.lat, k.lon], { radius: 4, color: '#7a4fc9', fillColor: '#7a4fc9', fillOpacity: 1 }).addTo(map);
+    });
+    if (alanCizimKoseleri.length >= 1) {
+      alanCizimCizgisi = L.polyline(alanCizimKoseleri.map(function (k) { return [k.lat, k.lon]; }), {
+        color: '#7a4fc9', weight: 2, dashArray: '3 4'
+      }).addTo(map);
+    }
+  }
+
+  function alanCizmeyeBasla() {
+    alanCizimModu = true;
+    alanCizimKoseleri = [];
+    alanTaslakCiz();
+    document.getElementById('btn-alan-cizmeye-basla').disabled = true;
+    document.getElementById('btn-alan-bitir').disabled = false;
+    document.getElementById('alan-hint').textContent =
+      'Çizim modundasın: haritaya sırayla tıklayıp köşe ekle, bitince "Bitir"e bas.';
+  }
+
+  function alanCizimiBitir() {
+    alanCizimModu = false;
+    document.getElementById('btn-alan-cizmeye-basla').disabled = false;
+    document.getElementById('btn-alan-bitir').disabled = true;
+    document.getElementById('alan-hint').textContent =
+      'Sadece görsel katman -- kaçınma hesabına girmez. "Çizmeye başla"ya '
+      + 'bas, haritada sınır köşelerine sırayla tıkla, "Bitir" ile kapat.';
+    if (alanCizimKoseleri.length < 3) {
+      // 3'ten az köşeyle kapatılabilir bir alan yok -- taslağı sessizce at.
+      if (alanCizimKoseleri.length > 0) alert('En az 3 köşe gerekiyor, çizim iptal edildi.');
+      alanCizimKoseleri = [];
+      alanTaslakCiz();
+      return;
+    }
+    alanKoseleri = alanCizimKoseleri;
+    alanCizimKoseleri = [];
+    alanTaslakCiz();
+    alanCiz();
+    isaretle();
+  }
+
+  function alanTemizle() {
+    if (!alanKoseleri.length && !alanCizimKoseleri.length) return;
+    alanKoseleri = [];
+    alanCizimKoseleri = [];
+    alanCizimModu = false;
+    document.getElementById('btn-alan-cizmeye-basla').disabled = false;
+    document.getElementById('btn-alan-bitir').disabled = true;
+    alanTaslakCiz();
+    alanCiz();
+    isaretle();
+  }
 
   function renk(isim) {
     var palet = ['#1c5fc9', '#b9761f', '#0f8a7c', '#a83e78', '#6b52c9'];
@@ -418,6 +543,11 @@ HTML_SAYFA = r"""<!doctype html>
   }
 
   map.on('click', function (e) {
+    if (alanCizimModu) {
+      alanCizimKoseleri.push({ lat: e.latlng.lat, lon: e.latlng.lng });
+      alanTaslakCiz();
+      return;
+    }
     var yaricap = Math.max(5, Number(document.getElementById('varsayilan-yaricap').value) || 60);
     var pay = Math.max(0, Number(document.getElementById('varsayilan-pay').value) || 20);
     var isim = 'hss_' + (sayacIsim++);
@@ -444,19 +574,37 @@ HTML_SAYFA = r"""<!doctype html>
     });
   }
 
+  function alaniYukle() {
+    fetch('/api/alan').then(function (r) { return r.json(); }).then(function (d) {
+      alanKoseleri = d.koseler || [];
+      alanCiz();
+    });
+  }
+
   document.getElementById('btn-kaydet').addEventListener('click', function () {
-    fetch('/api/bolgeler', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bolgeler: bolgeler })
-    }).then(function (r) { return r.json(); }).then(function (d) {
-      if (d.tamam) { kirli = false; kayitDurumuGoster(); }
-      else { alert('Kaydedilemedi: ' + d.hata); }
+    Promise.all([
+      fetch('/api/bolgeler', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bolgeler: bolgeler })
+      }).then(function (r) { return r.json(); }),
+      fetch('/api/alan', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ koseler: alanKoseleri })
+      }).then(function (r) { return r.json(); })
+    ]).then(function (sonuclar) {
+      var hatalar = sonuclar.filter(function (d) { return !d.tamam; });
+      if (!hatalar.length) { kirli = false; kayitDurumuGoster(); }
+      else { alert('Kaydedilemedi: ' + hatalar.map(function (d) { return d.hata; }).join('; ')); }
     });
   });
   document.getElementById('btn-yenile').addEventListener('click', function () {
     if (kirli && !confirm('Kaydedilmemiş değişiklikler kaybolacak, emin misin?')) return;
     bolgeleriYukle();
+    alaniYukle();
   });
+  document.getElementById('btn-alan-cizmeye-basla').addEventListener('click', alanCizmeyeBasla);
+  document.getElementById('btn-alan-bitir').addEventListener('click', alanCizimiBitir);
+  document.getElementById('btn-alan-temizle').addEventListener('click', alanTemizle);
   document.getElementById('btn-ucaklara-git').addEventListener('click', function () {
     var isimler = Object.keys(ucakIsaretleri);
     if (!isimler.length) { alert('Henüz uçak telemetrisi gelmedi.'); return; }
@@ -517,6 +665,7 @@ HTML_SAYFA = r"""<!doctype html>
   }
 
   bolgeleriYukle();
+  alaniYukle();
   telemetriTazele();
   setInterval(telemetriTazele, 1000);
 })();

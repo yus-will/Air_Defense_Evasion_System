@@ -101,6 +101,20 @@ Emniyet davranışı, sırasıyla önemli olanlar:
 
 İzlemeyi tamamen kapatmak için `-p bolge_yenileme_hz:=0.0`.
 
+### Yarışma alanı sınırı (görsel katman)
+
+Haritada, sağ panelde "Yarışma alanı sınırı" bölümünden **Çizmeye
+Başla** ile haritaya tıklayarak sınır köşeleri eklenir, **Bitir** ile
+poligon kapatılır. Kaydet ile aynı anda hem bölgeler hem bu sınır
+kaydedilir (ayrı bir `yarisma_alani.json` dosyasına, `-p
+alan_dosyasi:=...` ile yol değiştirilebilir).
+
+**Sadece görsel** — sahneyi kurarken pisti/sınırı HSS bölgeleriyle
+birlikte görebilmek için. `hss_kacinma_node` bu dosyayı okumuyor,
+"alan dışına çıkma" kaçınma hesabına bir kısıt olarak girmiyor. Bunu
+gerçek bir kısıt yapmak (kaçınmanın sınırı da hesaba katması) ayrı bir
+mimari karar — istenirse ayrıca konuşulup eklenir.
+
 ## Neden düğümler ayrı
 
 - **hss_kacinma_node** — emniyet kritik. takip sistemiyle birlikte, ROS
